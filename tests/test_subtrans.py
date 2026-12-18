@@ -184,6 +184,14 @@ class NDJSONAndSecurityTests(unittest.TestCase):
             key, base, model = subtrans.resolve_api_credentials("http://localhost:11434/v1", "qwen2.5:7b")
             self.assertEqual(key, "local")
             self.assertEqual(model, "qwen2.5:7b")
+
+            # Verify reading api_key directly from --conf-path (prevents mpv --log-file env leaks)
+            with tempfile.TemporaryDirectory() as td:
+                conf_p = Path(td) / "llm_subtrans.conf"
+                conf_p.write_text("# comment\napi_key=\"AIzaSyFromConfFile999\"\n", encoding="utf-8")
+                key, base, model = subtrans.resolve_api_credentials("", "", conf_path=str(conf_p))
+                self.assertEqual(key, "AIzaSyFromConfFile999")
+                self.assertIn("generativelanguage.googleapis.com", base)
         finally:
             os.environ.clear()
             os.environ.update(saved_env)

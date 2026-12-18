@@ -1593,25 +1593,50 @@ def run_translation_batches(
 # Credentials, CLI Configuration & Smart Resume Orchestrator
 # ---------------------------------------------------------------------------
 
-def resolve_api_credentials(explicit_base_url: str, explicit_model: str) -> Tuple[str, str, str]:
-    """Resolves `(api_key, base_url, model)` from environment variables and provider profiles."""
-    env_candidates = (
-        "LLM_SUBTRANS_API_KEY",
-        "OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "OPENROUTER_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "GROQ_API_KEY",
-    )
-    key = ""
+def read_api_key_from_conf(conf_path_str: str) -> str:
+    if not conf_path_str:
+        return ""
+    conf_path = Path(conf_path_str)
+    if not conf_path.is_file():
+        return ""
+    try:
+        for raw_line in conf_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip().lower() == "api_key":
+                return v.strip().strip('"').strip("'")
+    except OSError:
+        return ""
+    return ""
+
+
+def resolve_api_credentials(
+    explicit_base_url: str,
+    explicit_model: str,
+    conf_path: str = "",
+) -> Tuple[str, str, str]:
+    """Resolves `(api_key, base_url, model)` from config file, environment variables, and provider profiles."""
+    key = read_api_key_from_conf(conf_path)
     matched_env_name = ""
-    for env_name in env_candidates:
-        val = os.environ.get(env_name, "").strip().strip('"').strip("'")
-        if val:
-            key = val
-            matched_env_name = env_name
-            break
+
+    if not key:
+        env_candidates = (
+            "LLM_SUBTRANS_API_KEY",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENROUTER_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "GROQ_API_KEY",
+        )
+        for env_name in env_candidates:
+            val = os.environ.get(env_name, "").strip().strip('"').strip("'")
+            if val:
+                key = val
+                matched_env_name = env_name
+                break
 
     if not key and is_local_base_url(explicit_base_url):
         key = "local"
@@ -1667,9 +1692,10 @@ class CLIConfig:
     strip_sdh: str
     force_restart: bool
     debug_log: str = ""
+    conf_path: str = ""
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
-        key, base_url, model = resolve_api_credentials(self.base_url, self.model)
+        key, base_url, model = resolve_api_credentials(self.base_url, self.model, self.conf_path)
         return OpenAICompatClient(api_key=key, base_url=base_url), model
 
     @property
@@ -1712,6 +1738,7 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--strip-sdh", choices=["yes", "no"], default="yes")
     parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial .srt and translate from cue 1")
     parser.add_argument("--debug-log", default="", help="Optional path to sanitized diagnostic log file")
+    parser.add_argument("--conf-path", default="", help="Optional path to llm_subtrans.conf to read api_key without leaking into process env")
     return CLIConfig(**vars(parser.parse_args()))
 
 
@@ -1946,7 +1973,7 @@ def main() -> None:
     try:
         if redactor is not None:
             try:
-                key, _, _ = resolve_api_credentials(cfg.base_url, cfg.model)
+                key, _, _ = resolve_api_credentials(cfg.base_url, cfg.model, cfg.conf_path)
                 redactor.explicit_secret = key
             except Exception:
                 pass

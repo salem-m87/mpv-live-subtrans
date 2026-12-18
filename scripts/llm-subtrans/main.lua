@@ -615,33 +615,8 @@ local function get_python_exec_args()
     return nil
 end
 
-local function build_subprocess_env(api_key)
-    local env = utils.get_env_list()
-    local overrides = {
-        OPENAI_API_KEY = api_key,
-        PYTHONUTF8 = "1",
-        PYTHONIOENCODING = "utf-8",
-    }
-    local seen = {}
-    for i, kv in ipairs(env) do
-        local k = kv:match("^([^=]+)=")
-        if k then
-            local up = k:upper()
-            for target_k, target_v in pairs(overrides) do
-                if up == target_k then
-                    env[i] = target_k .. "=" .. target_v
-                    seen[target_k] = true
-                end
-            end
-        end
-    end
-    for target_k, target_v in pairs(overrides) do
-        if not seen[target_k] then
-            table.insert(env, target_k .. "=" .. target_v)
-        end
-    end
-    return env
-end
+-- Note: `api_key` is read directly by `subtrans.py` via `--conf-path` or inherited OS env vars,
+-- so `env` is intentionally omitted from `subprocess` calls to prevent mpv `--log-file` leaks.
 
 -- ---------------------------------------------------------------------------
 -- Track Discovery (Prefers Clean Dialogue Over SDH + PGS Protection)
@@ -1143,17 +1118,22 @@ local function llm_subtrans_translate(opts_override)
             tail_args[#tail_args + 1] = utils.join_path(cache_dir, "subtrans.debug.log")
         end
     end
+    local conf_path = mp.command_native({ "expand-path", "~~/script-opts/" .. CONF_NAME .. ".conf" })
+    if conf_path and file_exists(conf_path) then
+        tail_args[#tail_args + 1] = "--conf-path"
+        tail_args[#tail_args + 1] = conf_path
+    end
     for _, v in ipairs(tail_args) do
         table.insert(py_args, v)
     end
 
-    local env = build_subprocess_env(active_cfg.api_key)
     msg.debug("Execute", utils.format_json(py_args))
 
+    -- Intentionally omit `env` so mpv never dumps `OPENAI_API_KEY` or OS env vars into `--log-file`.
+    -- `subtrans.py` reads `api_key` directly from `--conf-path` or inherits OS environment variables.
     py_handle = mp.command_native_async({
         name = "subprocess",
         args = py_args,
-        env = env,
         playback_only = false,
         capture_stderr = true,
     }, function(success, result, err)
@@ -1255,7 +1235,10 @@ local function llm_subtrans_translate(opts_override)
         local display_line = pct_prefix .. (status_ar ~= "" and status_ar or "جاري البث...")
         live_status_detail = display_line
 
-        if phase == "cooldown" or phase == "fallback" or phase == "patching" then
+        if phase == "done" then
+            local fb = tonumber(progress["untranslated_fallback_count"]) or 0
+            show(display_line, fb > 0 and ASS_COLOR_AMBER or ASS_COLOR_GREEN)
+        elseif phase == "cooldown" or phase == "fallback" or phase == "patching" then
             show(display_line, ASS_COLOR_AMBER)
         else
             show(display_line)

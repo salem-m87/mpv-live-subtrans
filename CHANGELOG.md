@@ -2,6 +2,18 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v1.0.3] - 2026-12-19
+
+### Security
+- **Fixed API key & OS env leak in `mpv --log-file`:** Stopped passing `OPENAI_API_KEY` and `utils.get_env_list()` in `subprocess` `env` inside `main.lua`. `subtrans.py` now reads `api_key` directly via `--conf-path` (or inherits OS environment variables directly), so `mpv --log-file` never dumps your secret key or environment variables.
+
+### Fixed
+- **Completion OSD color flash:** Updated the periodic IPC timer in `main.lua` to render `phase == "done"` immediately in green (or amber when `untranslated_fallback_count > 0`) rather than briefly flashing white.
+
+### Added
+- Added a unit test verifying direct `--conf-path` credential loading (`13` → `14` passing tests).
+- Added a `luac5.2 -p scripts/llm-subtrans/main.lua` syntax check job to GitHub Actions CI.
+
 ## [v1.0.2] - 2026-12-19
 
 ### Fixed
