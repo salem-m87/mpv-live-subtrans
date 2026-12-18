@@ -27,6 +27,7 @@ import json
 import locale
 import logging
 import os
+import platform
 import re
 import shutil
 import ssl
@@ -141,6 +142,69 @@ SDH_SPEAKER_COLON_RE = re.compile(
     r"^(\s*(?:<i>\s*)?(?:-\s*)?)(?:[A-Z][A-Z0-9 '#.\-]{1,22}):\s+",
 )
 TIMESTAMP_TOKEN_RE = re.compile(r"^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[,.](\d{1,3})$")
+SECRET_TOKEN_RE = re.compile(
+    r"(?:Bearer\s+\S+|AIza[A-Za-z0-9_\-]{10,}|AQ\.[A-Za-z0-9_\-\.]{10,}|sk-[A-Za-z0-9_\-]{10,}|gsk_[A-Za-z0-9_\-]{10,})"
+)
+
+
+def redact_secrets(text: str, explicit_secret: str = "") -> str:
+    if not text:
+        return text
+    cleaned = SECRET_TOKEN_RE.sub("[REDACTED]", text)
+    secret = (explicit_secret or "").strip()
+    if len(secret) >= 6 and secret != "local":
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+class SecretRedactingFilter(logging.Filter):
+    def __init__(self, explicit_secret: str = "") -> None:
+        super().__init__()
+        self.explicit_secret = explicit_secret
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        record.msg = redact_secrets(rendered, self.explicit_secret)
+        record.args = ()
+        if record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text, self.explicit_secret)
+        return True
+
+
+def attach_debug_file_logger(log_path_str: str, explicit_secret: str = "") -> Optional[SecretRedactingFilter]:
+    if not log_path_str:
+        return None
+    try:
+        log_path = Path(log_path_str)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.is_file() and log_path.stat().st_size > 2 * 1024 * 1024:
+            backup = log_path.with_suffix(".old.log")
+            try:
+                os.replace(log_path, backup)
+            except OSError:
+                pass
+        handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+        handler.setLevel(logging.DEBUG)
+        redactor = SecretRedactingFilter(explicit_secret=explicit_secret)
+        handler.addFilter(redactor)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+        )
+        root_logger = logging.getLogger()
+        root_logger.setLevel(logging.DEBUG)
+        root_logger.addHandler(handler)
+        logging.info(
+            "=== Session start | Python %s | OS %s ===",
+            platform.python_version(),
+            platform.platform(),
+        )
+        return redactor
+    except Exception as err:
+        logging.warning("Could not initialize debug log file (%s)", err)
+        return None
 
 
 class CancelledError(RuntimeError):
@@ -600,8 +664,9 @@ class DialogueCue:
         return json.dumps({"i": self.seq, "src": "\n".join(self.text_lines)}, ensure_ascii=False)
 
     def to_srt_block(self, apply_rtl: bool = True, strip_sdh: bool = True) -> str:
-        balanced = balance_unclosed_italic_tags(self.text_lines)
-        rendered = format_rtl_aware_lines(balanced, self.pos_tag, strip_sdh=strip_sdh) if apply_rtl else balanced
+        base_lines = strip_inline_sdh_artifacts(self.text_lines) if strip_sdh else list(self.text_lines)
+        balanced = balance_unclosed_italic_tags(base_lines)
+        rendered = format_rtl_aware_lines(balanced, self.pos_tag, strip_sdh=False) if apply_rtl else balanced
         return f"{self.seq}\n{self.time_line}\n" + "\n".join(rendered)
 
     @property
@@ -1557,6 +1622,7 @@ class CLIConfig:
     extra_prompt: str
     strip_sdh: str
     force_restart: bool
+    debug_log: str = ""
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
         key, base_url, model = resolve_api_credentials(self.base_url, self.model)
@@ -1601,6 +1667,7 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--extra-prompt", default="")
     parser.add_argument("--strip-sdh", choices=["yes", "no"], default="yes")
     parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial .srt and translate from cue 1")
+    parser.add_argument("--debug-log", default="", help="Optional path to sanitized diagnostic log file")
     return CLIConfig(**vars(parser.parse_args()))
 
 
@@ -1791,15 +1858,23 @@ def main() -> None:
     configure_utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="[mpv-live-subtrans] %(levelname)s: %(message)s")
     cfg = parse_cli_config()
+    redactor = attach_debug_file_logger(cfg.debug_log)
 
     ipc_path = Path(cfg.ipc_path)
     ipc_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        if redactor is not None:
+            try:
+                key, _, _ = resolve_api_credentials(cfg.base_url, cfg.model)
+                redactor.explicit_secret = key
+            except Exception:
+                pass
         run_pipeline(cfg, ipc_path)
     except CancelledError:
         logging.info("Translation cancelled cleanly.")
         sys.exit(0)
     except Exception as err:
+        logging.exception("Fatal translation error: %s", redact_secrets(str(err), redactor.explicit_secret if redactor else ""))
         write_ipc_atomic(ipc_path, {"panic": f"{err}"})
         raise
 

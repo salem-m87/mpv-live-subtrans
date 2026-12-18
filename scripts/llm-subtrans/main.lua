@@ -38,6 +38,7 @@ local options = {
     strip_sdh = true,
     extra_prompt = "",
     skip_env_check = false,
+    debug_log = false,
 }
 mp_options.read_options(options, CONF_NAME)
 
@@ -1131,6 +1132,13 @@ local function llm_subtrans_translate(opts_override)
     }
     if force_restart then
         tail_args[#tail_args + 1] = "--force-restart"
+    end
+    if options.debug_log then
+        local cache_dir = mp.command_native({ "expand-path", options.output_dir })
+        if cache_dir and cache_dir ~= "" then
+            tail_args[#tail_args + 1] = "--debug-log"
+            tail_args[#tail_args + 1] = utils.join_path(cache_dir, "subtrans.debug.log")
+        end
     end
     for _, v in ipairs(tail_args) do
         table.insert(py_args, v)

@@ -39,7 +39,9 @@ output_dir=~~/cache/llm_subtrans_subtitles
 # 7. Optional Custom Translation Instructions (appended to the system prompt)
 extra_prompt=
 
-# 8. Optional Executable Paths (Leave empty for automatic cross-platform discovery)
+# 8. Optional Executable Paths & Diagnostics (Leave empty/no for normal use)
+#    Set `debug_log=yes` to write a sanitized diagnostic log (API keys redacted) to `<output_dir>/subtrans.debug.log`
 python_bin=
 ffmpeg_bin=
 skip_env_check=no
+debug_log=no

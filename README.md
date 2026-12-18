@@ -1,50 +1,66 @@
+<div align="center">
+
 # mpv-live-subtrans
 
-**ترجمة فورية حية للأفلام والمسلسلات داخل مشغّل [mpv](https://mpv.io/) بالذكاء الاصطناعي — بدون أي مكتبات خارجية**
+<p dir="rtl"><strong>ترجمة فورية حية للأفلام والمسلسلات داخل مشغّل <a href="https://mpv.io/">mpv</a> بالذكاء الاصطناعي — بدون أي مكتبات خارجية</strong></p>
+<p dir="ltr"><strong>Zero-Dependency Live Streaming AI Subtitle Translator for <a href="https://mpv.io/">mpv</a></strong></p>
 
-**Zero-Dependency Live Streaming AI Subtitle Translator for [mpv](https://mpv.io/)**
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B%20(Zero%20Deps)-3776AB.svg)](https://www.python.org/)
+[![mpv 0.35+](https://img.shields.io/badge/mpv-0.35%2B-67216F.svg)](https://mpv.io/)
+[![Tests](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml/badge.svg)](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml)
 
-[العربية](#-نظرة-عامة) · [English](#-english-documentation)
+[**العربية**](#-نظرة-عامة) · [**English**](#-english-documentation)
+
+</div>
 
 ---
+
+<div dir="rtl">
 
 ## 🎬 نظرة عامة
 
-إضافة **`mpv-live-subtrans`** هي أداة متكاملة لمشغّل `mpv` تترجم مسارات الترجمة (المدمجة داخل الفيديو أو الخارجية) **أثناء المشاهدة في الوقت الفعلي (<bdi>Live Streaming</bdi>)** باستخدام نماذج **<bdi>Google Gemini</bdi>** افتراضياً (أو أي مزوّد متوافق مع واجهة <bdi>OpenAI</bdi> مثل <bdi>OpenAI</bdi> و <bdi>DeepSeek</bdi> و <bdi>Groq</bdi> و <bdi>OpenRouter</bdi> والخوادم المحلية <bdi>Ollama</bdi>).
+**`mpv-live-subtrans`** هو إضافة مستقلة ومتكاملة لمشغّل `mpv` تترجم مسارات الترجمة (المدمجة داخل الفيديو أو الخارجية) **أثناء المشاهدة في الوقت الفعلي (<span dir="ltr">Live Streaming</span>)** باستخدام نماذج **<span dir="ltr">Google Gemini</span>** افتراضياً، أو أي مزوّد متوافق مع واجهة <span dir="ltr">OpenAI</span> (مثل <span dir="ltr">OpenAI</span> و <span dir="ltr">DeepSeek</span> و <span dir="ltr">Groq</span> و <span dir="ltr">OpenRouter</span> والخوادم المحلية <span dir="ltr">Ollama</span>).
 
-تبدأ الأسطر المترجمة بالظهور على الشاشة خلال ثوانٍ من الضغط على <bdi>**`Ctrl+t`**</bdi>، وتُحفظ تلقائياً بجانب ملف الفيديو بصيغة <bdi>`.ar.srt`</bdi> متوافقة تماماً مع اتجاه الكتابة من اليمين إلى اليسار (<bdi>RTL</bdi>).
+تبدأ الأسطر المترجمة بالظهور على الشاشة خلال ثوانٍ من الضغط على <span dir="ltr">**`Ctrl+t`**</span>، وتُحفظ تلقائياً بجانب ملف الفيديو بصيغة <span dir="ltr">`.ar.srt`</span> مضبوطة بالكامل لاتجاه القراءة من اليمين إلى اليسار (<span dir="ltr">RTL</span>).
+
+> **خصوصية تامة وملفات نظيفة:** الإضافة لا تعدّل ملف الفيديو الأصلي أبداً؛ كل ما تنتجه هو ملف ترجمة <span dir="ltr">`.ar.srt`</span> مستقل بجانب الفيديو يبقى لك للأبد للتشغيل الفوري في أي وقت لاحق بدون إنترنت.
 
 ### أبرز المميزات
-- **صفر مكتبات خارجية (<bdi>`Zero pip dependencies`</bdi>):** يعتمد محرك <bdi>Python</bdi> بالكامل على المكتبة القياسية فقط (<bdi>`Python 3.8+`</bdi>) — لا حاجة لتثبيت <bdi>`openai`</bdi> أو أي حزم إضافية.
-- **قفل صارم للأسطر (<bdi>`1-to-1 NDJSON Line-Locking`</bdi>) + ترقيع ذكي:** يمنع انزياح التوقيت أو دمج الجمل بين الأسطر، وإذا أسقط النموذج أي سطر داخلي يعيد المحرك طلبه تلقائياً بطلب مصغّر (<bdi>`Micro-Patch`</bdi>) مع سياق الأسطر المجاورة.
-- **تنقية الحوار الصافي (<bdi>`Pure-Dialogue SDH Filter`</bdi>):** يختار مسار الحوار النظيف تلقائياً بدلاً من مسارات ضعاف السمع (<bdi>`SDH/CC`</bdi>) ويتجاوز المسارات الصورية (<bdi>`Blu-ray PGS`</bdi>)، ويزيل الأوصاف الصوتية مثل <bdi>`[sighs]`</bdi> و <bdi>`(whispers)`</bdi> وأسماء المتحدثين <bdi>`MAN:`</bdi> وشارات الموسيقى `♪` مع الحفاظ على التوقيت الأصلي بالمللي ثانية.
-- **الاستئناف الذكي (<bdi>`Smart Checkpoint & Resume`</bdi>):** يمكنك إيقاف الترجمة في أي لحظة أو إغلاق `mpv`، وعند الضغط على <bdi>`Ctrl+t`</bdi> لاحقاً يتحقق المحرك من آخر سطر مترجم ويستعيد سياق الحوار ويكمل من السطر التالي مباشرة.
-- **قاطع دائرة ذكي وتدوير تلقائي للنماذج (<bdi>`Circuit Breaker`</bdi>):** عند انتهاء الحصة اليومية لنموذج مجاني أو ازدحام الخادم (<bdi>`503/504`</bdi>)، ينتقل فوراً للنموذج الاحتياطي التالي دون تعليق المشاهدة، مع عرض عداد تنازلي حي بالثانية على الشاشة عند تهدئة حدّ الدقيقة (<bdi>`429 RPM`</bdi>).
-- **دعم الترجمة المزدوجة (<bdi>`Alt+t`</bdi>) وتكامل اختياري مع واجهة `uosc`:** يعمل بكفاءة كاملة في `mpv` الخام، وإذا كانت واجهة `uosc` مثبتة يوفر قائمة تفاعلية متكاملة وزر تحكم بحالة البث الحية.
-- **محلل مدمج للترجمات الخارجية بدون `ffmpeg`:** يقرأ ملفات <bdi>`.srt`</bdi> و <bdi>`.vtt`</bdi> و <bdi>`.ass`</bdi> و <bdi>`.ssa`</bdi> الخارجية مباشرة عبر <bdi>Python</bdi> حتى لو لم يكن `ffmpeg` مثبتاً (لا يلزم `ffmpeg` إلا لاستخراج المسارات المدمجة داخل حاويات الفيديو مثل <bdi>`MKV/MP4`</bdi>).
+- **صفر مكتبات خارجية (<span dir="ltr">`Zero pip dependencies`</span>):** يعتمد محرك <span dir="ltr">Python</span> بالكامل على المكتبة القياسية فقط (<span dir="ltr">`Python 3.8+`</span>) — لا حاجة لتثبيت <span dir="ltr">`openai`</span> أو إنشاء بيئة افتراضية.
+- **قفل صارم للأسطر (<span dir="ltr">`1-to-1 NDJSON Line-Locking`</span>) + ترقيع ذكي:** يمنع انزياح التوقيت أو دمج الجمل بين الأسطر، وإذا أسقط النموذج أي سطر داخلي يعيد المحرك طلبه تلقائياً بطلب مصغّر (<span dir="ltr">`Micro-Patch`</span>) مع سياق الأسطر المجاورة.
+- **تنقية الحوار الصافي (<span dir="ltr">`Pure-Dialogue SDH Filter`</span>):** يختار مسار الحوار النظيف تلقائياً بدلاً من مسارات ضعاف السمع (<span dir="ltr">`SDH/CC`</span>) ويتجاوز المسارات الصورية (<span dir="ltr">`Blu-ray PGS`</span>)، ويزيل الأوصاف الصوتية مثل <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> وأسماء المتحدثين <span dir="ltr">`MAN:`</span> وشارات الموسيقى `♪` مع الحفاظ على التوقيت الأصلي بالمللي ثانية.
+- **الاستئناف الذكي (<span dir="ltr">`Smart Checkpoint & Resume`</span>):** أوقف البث أو أغلق `mpv` في أي وقت؛ وعند الضغط على <span dir="ltr">`Ctrl+t`</span> لاحقاً يتحقق المحرك من آخر سطر مترجم ويستعيد سياق الحوار ويكمل من السطر التالي مباشرة.
+- **قاطع دائرة ذكي وتدوير تلقائي للنماذج (<span dir="ltr">`Circuit Breaker`</span>):** عند انتهاء الحصة اليومية لنموذج مجاني أو ازدحام الخادم (<span dir="ltr">`503/504`</span>)، ينتقل فوراً للنموذج الاحتياطي التالي دون تعليق المشاهدة، مع عرض عداد تنازلي حي بالثانية على الشاشة عند تهدئة حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>).
+- **دعم الترجمة المزدوجة (<span dir="ltr">`Alt+t`</span>) وتكامل اختياري مع `uosc`:** يعمل بكفاءة كاملة في `mpv` الخام، وإذا كانت واجهة `uosc` مثبتة يوفر قائمة تفاعلية متكاملة وزر تحكم بحالة البث الحية.
+- **محلل مدمج للترجمات الخارجية بدون `ffmpeg`:** يقرأ ملفات <span dir="ltr">`.srt`</span> و <span dir="ltr">`.vtt`</span> و <span dir="ltr">`.ass`</span> و <span dir="ltr">`.ssa`</span> الخارجية مباشرة عبر <span dir="ltr">Python</span> حتى لو لم يكن `ffmpeg` مثبتاً (لا يلزم `ffmpeg` إلا لاستخراج المسارات المدمجة داخل ملف الفيديو).
 
 ---
 
-## ⚙️ المتطلبات
+## ⚙️ ما تحتاجه
 
-1. **مشغّل [mpv](https://mpv.io/)** (الإصدار <bdi>`0.35+`</bdi> أو أحدث؛ وجود `uosc` اختياري تماماً).
-2. **بيئة [Python](https://www.python.org/)** الإصدار <bdi>`3.8+`</bdi> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)).
-3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل ملفات الفيديو؛ غير مطلوبة لملفات <bdi>`.srt`</bdi> و <bdi>`.vtt`</bdi> و <bdi>`.ass`</bdi> الخارجية)*.
-4. **مفتاح <bdi>Gemini API</bdi>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
+1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.35+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
+2. **بيئة [Python](https://www.python.org/)** بالإصدار <span dir="ltr">`3.8+`</span> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)).
+3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل ملفات الفيديو <span dir="ltr">`MKV/MP4`</span>؛ غير مطلوبة لملفات الترجمة الخارجية)*.
+4. **مفتاح <span dir="ltr">Gemini API</span>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
 
 ---
 
-## 🚀 التثبيت السريع
+## 🚀 التثبيت
 
-انسخ مجلد <bdi>`scripts/llm-subtrans`</bdi> إلى مجلد إعدادات `mpv` حسب نظامك:
+1. أغلق مشغّل `mpv`، ثم حمّل ملف الحزمة الجاهزة <span dir="ltr">[`mpv-live-subtrans-v1.0.0.zip`](../../releases/latest)</span> من صفحة [الإصدارات (Releases)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
+2. فك الضغط مباشرة داخل مجلد إعدادات `mpv` الخاص بنظامك:
 
-| النظام | مسار إعدادات `mpv` |
+| النظام | مسار مجلد إعدادات `mpv` |
 |---|---|
-| **نظام Windows (تثبيت عادي)** | <bdi>`%APPDATA%\mpv\`</bdi> |
-| **نظام Windows (نسخة محمولة Portable)** | `<مجلد mpv>\portable_config\` *(أو `<مجلد mpv>\` مباشرة)* |
-| **نظاما Linux / macOS** | <bdi>`~/.config/mpv/`</bdi> |
+| **Windows (تثبيت عادي)** | <span dir="ltr">`%APPDATA%\mpv\`</span> |
+| **Windows (نسخة محمولة Portable)** | <span dir="ltr">`<مجلد mpv>\portable_config\`</span> *(أو <span dir="ltr">`<مجلد mpv>\`</span> مباشرة)* |
+| **Linux / macOS** | <span dir="ltr">`~/.config/mpv/`</span> |
 
-بحيث يصبح الهيكل كالتالي:
+ليصبح هيكل الملفات داخل مجلد إعدادات `mpv` هكذا:
+
+<div dir="ltr">
+
 ```text
 <mpv-config>/
 ├── scripts/
@@ -55,68 +71,91 @@
     └── llm_subtrans.conf
 ```
 
-### إعداد مفتاح الـ API
+</div>
 
-انسخ ملف المثال `script-opts/llm_subtrans.conf.example` إلى `script-opts/llm_subtrans.conf` وأضف مفتاحك (بدون مسافات حول `=`):
+3. **ضبط مفتاح الـ API:** أعِد تسمية الملف <span dir="ltr">`script-opts/llm_subtrans.conf.example`</span> إلى <span dir="ltr">`llm_subtrans.conf`</span> وضع مفتاحك في السطر الأول (بدون مسافات حول `=`):
+
+<div dir="ltr">
 
 ```ini
 api_key=YOUR_GEMINI_API_KEY
 ```
 
-> **بديل بدون ملف إعدادات:** يمكنك تعيين متغير البيئة `GEMINI_API_KEY` (أو `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `DEEPSEEK_API_KEY`) في نظام التشغيل وسيكتشفه السكربت تلقائياً.
+</div>
+
+> **طريقة بديلة بدون ملف إعدادات:** إذا عيّنت متغير البيئة <span dir="ltr">`GEMINI_API_KEY`</span> (أو <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span>) في النظام، سيتعرف عليه السكربت تلقائياً دون الحاجة لإنشاء <span dir="ltr">`llm_subtrans.conf`</span>.
 
 ---
 
-## ⌨️ اختصارات لوحة المفاتيح
+## ⌨️ اختصارات التشغيل
 
-تعمل الاختصارات التالية افتراضياً فور التثبيت دون الحاجة لتعديل `input.conf`:
+تعمل هذه الاختصارات تلقائياً فور التثبيت دون الحاجة لتعديل <span dir="ltr">`input.conf`</span>:
 
 | الاختصار | الوظيفة |
 |---|---|
-| **`Ctrl+t`** | بدء بث الترجمة / إيقاف مؤقت / استئناف ذكي / تفعيل الترجمة المحفوظة (والضغط مرتين لإعادة الترجمة من الصفر) |
-| **`Alt+t`** | تشغيل أو إيقاف **الترجمة المزدوجة** (العربية بالأسفل + المصدر بالأعلى) |
-| **`Ctrl+Shift+t`** | فتح قائمة `mpv-live-subtrans` التفاعلية (مع `uosc`)، أو التبديل بين النماذج المعتمدة وحفظها (بدون `uosc`) |
+| <span dir="ltr">**`Ctrl+t`**</span> | بدء بث الترجمة / إيقاف مؤقت / استئناف ذكي / تفعيل الترجمة المحفوظة (والضغط مرتين خلال 4 ثوانٍ يعيد الترجمة من الصفر) |
+| <span dir="ltr">**`Alt+t`**</span> | تشغيل أو إيقاف **الترجمة المزدوجة** (العربية بالأسفل + المصدر بالأعلى) |
+| <span dir="ltr">**`Ctrl+Shift+t`**</span> | فتح القائمة التفاعلية (مع `uosc`)، أو التبديل المباشر بين النماذج وحفظها (بدون `uosc`) |
 
-### تخصيص الاختصارات في `input.conf` (اختياري)
+### تخصيص الاختصارات في <span dir="ltr">`input.conf`</span> (اختياري)
+
+<div dir="ltr">
+
 ```ini
 Ctrl+t script-binding llm_subtrans/subtrans
 Alt+t  script-binding llm_subtrans/dual_sub
 Ctrl+T script-binding llm_subtrans/open_menu
-# اختصارات إضافية اختيارية:
+# Optional bindings:
 # Ctrl+Alt+t script-binding llm_subtrans/subtrans_force
 # Alt+m      script-binding llm_subtrans/cycle_model
 ```
 
-### إضافة زر للشريط السفلي في `uosc` (اختياري)
-إذا كنت تستخدم واجهة [`uosc`](https://github.com/tomasklaen/uosc)، أضف `button:llm_subtrans` داخل خيار `controls=` في ملف `script-opts/uosc.conf` ليظهر زر الترجمة مع شارة نسبة التقدم الحية.
+</div>
+
+### إظهار زر الترجمة في شريط `uosc` (اختياري)
+إذا كنت تستخدم واجهة [`uosc`](https://github.com/tomasklaen/uosc)، أضف <span dir="ltr">`button:llm_subtrans`</span> داخل خيار <span dir="ltr">`controls=`</span> في ملف <span dir="ltr">`script-opts/uosc.conf`</span> ليظهر زر الترجمة مع شارة نسبة التقدم الحية.
 
 ---
 
-## 🛠️ خيارات الإعداد (`script-opts/llm_subtrans.conf`)
+## 🛠️ جدول الإعدادات (<span dir="ltr">`script-opts/llm_subtrans.conf`</span>)
 
-| الخيار | القيمة الافتراضية | الوصف |
+| الخيار | الافتراضي | الوصف |
 |---|---|---|
-| `api_key` | *(فارغ — يقرأ من البيئة)* | مفتاح الـ API للمزوّد |
-| `dest_lang` | `Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)` | اللغة والأسلوب المستهدف للترجمة |
-| `target_lang_code` | *(تلقائي مثل `ar`)* | رمز اللغة للاحقة الملف المحفوظ (`.ar.srt`) |
-| `model` | *(تلقائي: `gemini-3-flash-preview`)* | النموذج الأساسي للترجمة |
-| `fallback_models` | *(سلسلة نماذج Gemini Flash تلقائياً)* | قائمة النماذج الاحتياطية مفصولة بفواصل `,` |
-| `base_url` | *(يُكتشف تلقائياً من المفتاح)* | رابط الخادم المتوافق مع OpenAI (يدعم `http://localhost:11434/v1` لـ Ollama بدون مفتاح) |
-| `first_batch_size` | `20` | عدد أسطر الدفعة الأولى لسرعة ظهور الترجمة فور البدء |
-| `batch_size` | `120` | عدد الأسطر في كل دفعة لاحقة |
-| `strip_sdh` | `yes` | إزالة المؤثرات الصوتية `[sighs]` و`(whispers)` والشارات الموسيقية `♪` |
-| `save_next_to_video` | `yes` | حفظ ملف الترجمة النهائي بجانب ملف الفيديو (يتحول تلقائياً لمجلد `cache` إذا كان المجلد للقراءة فقط) |
-| `output_dir` | `~~/cache/llm_subtrans_subtitles` | مجلد التخزين المؤقت وملفات الحالة |
-| `extra_prompt` | *(فارغ)* | تعليمات إضافية تُلحق ببرومبت النظام |
-| `python_bin` | *(اكتشاف تلقائي)* | مسار مخصّص لـ Python أو `uv` إن لزم |
-| `ffmpeg_bin` | *(اكتشاف تلقائي)* | مسار مخصّص لأداة `ffmpeg` إن لزم |
+| <span dir="ltr">`api_key`</span> | *(فارغ — يقرأ من البيئة)* | مفتاح الـ API للمزوّد |
+| <span dir="ltr">`dest_lang`</span> | <span dir="ltr">`Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)`</span> | اللغة والأسلوب المستهدف للترجمة |
+| <span dir="ltr">`target_lang_code`</span> | *(تلقائي مثل <span dir="ltr">`ar`</span>)* | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span>) |
+| <span dir="ltr">`model`</span> | *(تلقائي: <span dir="ltr">`gemini-3-flash-preview`</span>)* | النموذج الأساسي للترجمة |
+| <span dir="ltr">`fallback_models`</span> | *(سلسلة نماذج Gemini Flash تلقائياً)* | النماذج الاحتياطية بالترتيب مفصولة بفواصل `,` |
+| <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من المفتاح)* | رابط الخادم المتوافق مع OpenAI (يدعم <span dir="ltr">`http://localhost:11434/v1`</span> لـ Ollama بدون مفتاح) |
+| <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى لسرعة ظهور أول الأسطر خلال ثوانٍ |
+| <span dir="ltr">`batch_size`</span> | <span dir="ltr">`120`</span> | عدد الأسطر في كل دفعة لاحقة |
+| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` |
+| <span dir="ltr">`save_next_to_video`</span> | <span dir="ltr">`yes`</span> | حفظ الترجمة بجانب الفيديو (يتحول لمجلد الكاش تلقائياً إذا كان مجلد الفيديو للقراءة فقط) |
+| <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الحالة |
+| <span dir="ltr">`extra_prompt`</span> | *(فارغ)* | تعليمات إضافية تُلحق ببرومبت النظام |
+| <span dir="ltr">`python_bin`</span> / <span dir="ltr">`ffmpeg_bin`</span> | *(اكتشاف تلقائي)* | تحديد مسار مخصّص لـ Python أو `ffmpeg` إن لزم |
+| <span dir="ltr">`debug_log`</span> | <span dir="ltr">`no`</span> | كتابة سجل تشخيصي آمن (مع طمس تلقائي لمفتاح الـ API) في <span dir="ltr">`subtrans.debug.log`</span> داخل مجلد الكاش |
+
+---
+
+## 🩺 ملاحظات وحلول سريعة
+
+- **ترجمات Blu-ray الصورية (<span dir="ltr">`PGS / VobSub`</span>):** بعض نسخ Blu-ray الخام تحتوي على ترجمة كصور نقطية وليس كنص؛ إذا كان في الفيلم مسار نصي آخر سيتحول إليه السكربت تلقائياً، أما إن كان صورياً بالكامل فأضف أي ملف <span dir="ltr">`.srt`</span> خارجي للفيديو ثم اضغط <span dir="ltr">`Ctrl+t`</span>.
+- **رسالة «تهدئة حدّ الدقيقة»:** طبيعية في الخطة المجانية لـ Gemini عند تجاوز عدد الطلبات المسموح في الدقيقة؛ يعرض السكربت عداداً تنازلياً حياً ويستأنف البث من تلقاء نفسه، بينما تستمر أنت بالمشاهدة لأن البث يسبق سرعة التشغيل.
+- **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ (المحرك يطمس مفتاح الـ API تلقائياً من السجل).
+
+## 🗑️ الإزالة
+
+لإزالة الإضافة بالكامل، احذف المجلد <span dir="ltr">`scripts/llm-subtrans`</span> والملف <span dir="ltr">`script-opts/llm_subtrans.conf`</span> (ومجلد <span dir="ltr">`cache/llm_subtrans_subtitles`</span> إن وُجد) من مجلد إعدادات `mpv`. تبقى ملفات <span dir="ltr">`.ar.srt`</span> التي ترجمتها سابقاً بجانب أفلامك سليمة كما هي.
+
+</div>
 
 ---
 ---
 
 ## 🌍 English Documentation
 
-**`mpv-live-subtrans`** is a self-contained, zero-dependency live streaming subtitle translator for **mpv**. It extracts embedded or external subtitles on the fly, filters out hearing-impaired (SDH) clutter, streams context-aware translations in real time using **Google Gemini** by default (or any OpenAI-compatible API including OpenAI, OpenRouter, Groq, DeepSeek, and local Ollama/LM Studio), and hot-reloads the translated `.srt` track seamlessly while you watch.
+**`mpv-live-subtrans`** is a self-contained, zero-dependency live streaming subtitle translator for **mpv**. It extracts embedded or external subtitles on the fly, strips hearing-impaired (SDH) clutter, streams context-aware translations in real time using **Google Gemini** by default (or any OpenAI-compatible API including OpenAI, OpenRouter, Groq, DeepSeek, and local Ollama/LM Studio), and hot-reloads the translated `.srt` track seamlessly while you watch.
 
 ### Key Highlights
 - **Zero External Python Packages:** Runs purely on the Python `3.8+` standard library (`urllib`, `json`, `ssl`, `subprocess`) — no `pip install` or virtual environment required.
@@ -127,25 +166,31 @@ Ctrl+T script-binding llm_subtrans/open_menu
 - **Built-in SRT/VTT/ASS Parsers:** External `.srt`, `.vtt`, and `.ass`/`.ssa` subtitles work out of the box even without `ffmpeg` installed (`ffmpeg` is only required for demuxing embedded subtitle tracks from video containers).
 - **Multi-Language & Automatic RTL BiDi Support:** Defaults to natural cinematic Arabic (with automatic `U+200F` Right-to-Left Marks for proper punctuation placement), and adapts cleanly to any `dest_lang` (Spanish, French, Turkish, English, etc.).
 
-### Requirements
-- **mpv** `0.35+` (`uosc` is optional)
-- **Python** `3.8+` (or `uv`) — standard library only
-- **FFmpeg** *(only required for embedded video subtitle tracks)*
+### What You Need
+1. **[mpv](https://mpv.io/)** `0.35+` (`uosc` is completely optional).
+2. **[Python](https://www.python.org/)** `3.8+` (or [`uv`](https://docs.astral.sh/uv/)) — standard library only.
+3. **[FFmpeg](https://ffmpeg.org/)** *(only required for embedded video subtitle tracks)*.
+4. A free **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/apikey) (or any OpenAI-compatible API key).
 
 ### Installation
-1. Copy `scripts/llm-subtrans/` into your mpv configuration directory:
-   - **Windows:** `%APPDATA%\mpv\scripts\llm-subtrans\` (or `<mpv-dir>\portable_config\scripts\llm-subtrans\`)
-   - **Linux / macOS:** `~/.config/mpv/scripts/llm-subtrans/`
-2. Copy `script-opts/llm_subtrans.conf.example` to `<mpv-config>/script-opts/llm_subtrans.conf` and set your API key:
+1. Download [`mpv-live-subtrans-v1.0.0.zip`](../../releases/latest) from [Releases](../../releases/latest) (or copy `scripts/llm-subtrans/` from this repository) and extract it directly into your `mpv` configuration folder:
+   - **Windows (Standard):** `%APPDATA%\mpv\`
+   - **Windows (Portable):** `<mpv-dir>\portable_config\` *(or `<mpv-dir>\`)*
+   - **Linux / macOS:** `~/.config/mpv/`
+2. Rename `script-opts/llm_subtrans.conf.example` to `script-opts/llm_subtrans.conf` and add your API key:
    ```ini
    api_key=YOUR_GEMINI_API_KEY
    ```
-   *(Alternatively, export `GEMINI_API_KEY` or `OPENAI_API_KEY` in your OS environment — no `.conf` file required! For non-Arabic target languages, set e.g. `dest_lang=Spanish` in `llm_subtrans.conf`.)*
+   *(Alternatively, set `GEMINI_API_KEY` or `OPENAI_API_KEY` in your OS environment — no `.conf` file needed! For non-Arabic target languages, set e.g. `dest_lang=Spanish` in `llm_subtrans.conf`.)*
 
 ### Default Shortcuts
 - **`Ctrl+t`** — Start live translation / Pause / Smart Resume / Activate saved translation (press twice within 4s when already active to force re-translate)
 - **`Alt+t`** — Toggle dual subtitles (translated primary + source secondary)
 - **`Ctrl+Shift+t`** — Open interactive `uosc` menu (if `uosc` is installed) or cycle configured models
+
+### Diagnostics & Uninstall
+- **Diagnostic Logging:** Set `debug_log=yes` in `script-opts/llm_subtrans.conf` to write a sanitized log file (`subtrans.debug.log`, with all API keys automatically redacted) inside `cache/llm_subtrans_subtitles/` when reporting bugs.
+- **Uninstall:** Delete `scripts/llm-subtrans` and `script-opts/llm_subtrans.conf` from your `mpv` config folder. Previously saved `.srt` files next to your videos remain untouched.
 
 ---
 

@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Unit & integration test suite for mpv-live-subtrans (Python 3.8+ standard library only).
+Run with: python -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import http.server
+import io
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = REPO_ROOT / "scripts" / "llm-subtrans"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import subtrans  # noqa: E402
+
+
+class SubtitleParserAndSDHTests(unittest.TestCase):
+    def test_webvtt_short_timestamps_and_metadata_blocks(self) -> None:
+        vtt = (
+            "\ufeffWEBVTT\n"
+            "Kind: captions\n"
+            "Language: en\n\n"
+            "NOTE Multiline comment\n"
+            "should be ignored\n\n"
+            "STYLE\n"
+            "::cue { color: yellow; }\n\n"
+            "00:05.20 --> 00:08.500 align:start position:10%\n"
+            "[sighs] Hello there!\n\n"
+            "00:09.000 --> 00:10.500\n"
+            "♪ opening theme ♪\n\n"
+            "00:11.000 --> 00:14.250\n"
+            "DEXTER: Where are you?\n"
+            "DEBRA: Right behind you."
+        )
+        raw_cues = subtrans.read_srt_vtt_stream(io.StringIO(vtt))
+        cues = list(subtrans.filter_pure_dialogue_stream(raw_cues, strip_sdh=True))
+
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0].seq, 1)
+        self.assertEqual(cues[0].time_line, "00:00:05,200 --> 00:00:08,500")
+        self.assertEqual(cues[0].text_lines, ["Hello there!"])
+        self.assertEqual(cues[0].time_bounds_ms, (5200, 8500))
+
+        self.assertEqual(cues[1].seq, 2)
+        self.assertEqual(cues[1].text_lines, ["- Where are you?", "- Right behind you."])
+
+    def test_ass_fallback_parser_and_unicode_scripts(self) -> None:
+        ass = (
+            "[Script Info]\n"
+            "Title: Sample\n\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:01:06.00,0:01:08.00,Default,,0,0,0,,Привет, мир!\n"
+            "Dialogue: 0,0:01:02.34,0:01:05.50,Default,,0,0,0,,{\\an8}{\\i1}Bonjour!{\\i0}\\N(whispers)\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = Path(td) / "sample.ass"
+            ass_path.write_text(ass, encoding="utf-8")
+            cues = list(
+                subtrans.filter_pure_dialogue_stream(
+                    subtrans.read_external_subtitle(str(ass_path), ffmpeg_bin=None),
+                    strip_sdh=True,
+                )
+            )
+
+        self.assertEqual(len(cues), 2)
+        # Sorted chronologically even though Dialogue lines were out of order
+        self.assertEqual(cues[0].time_line, "00:01:02,340 --> 00:01:05,500")
+        self.assertEqual(cues[0].pos_tag, "{\\an8}")
+        self.assertEqual(cues[0].text_lines, ["<i>Bonjour!</i>"])
+        self.assertTrue(cues[1].has_translatable_letters)
+
+    def test_legacy_encodings_cp1256_and_utf16(self) -> None:
+        arabic_srt = "1\n00:00:01,000 --> 00:00:03,000\nمرحباً بالعالم\n"
+        decoded_1256 = subtrans.decode_subtitle_bytes(arabic_srt.encode("cp1256"))
+        self.assertIn("مرحباً بالعالم", decoded_1256)
+
+        decoded_u16 = subtrans.decode_subtitle_bytes(arabic_srt.encode("utf-16"))
+        self.assertIn("مرحباً بالعالم", decoded_u16)
+
+    def test_italic_balancing_and_rtl_formatting(self) -> None:
+        cue = subtrans.DialogueCue(
+            seq=4,
+            time_line="00:00:10,000 --> 00:00:12,000",
+            text_lines=["<i>مرحباً بك! [يتنهد]"],
+            pos_tag="{\\an8}",
+        )
+        block = cue.to_srt_block(apply_rtl=True, strip_sdh=True)
+        lines = block.splitlines()
+        self.assertEqual(lines[0], "4")
+        self.assertTrue(lines[2].startswith("{\\an8}\u200f<i>مرحباً بك!</i>"))
+
+
+class NDJSONAndSecurityTests(unittest.TestCase):
+    def test_ndjson_stream_chunk_splitting_and_code_fences(self) -> None:
+        buf = subtrans.NDJSONStreamBuf()
+        buf.put("```json\n{\"i\": 1, \"t\": \"السطر ")
+        self.assertEqual(buf.pop_objects(flush_final=False), [])
+
+        buf.put("الأول\"}\n{\"i\": \"2\", \"ar\": \"السطر\\nالثاني\"},\n```")
+        objs = buf.pop_objects(flush_final=True)
+        self.assertEqual(objs, [(1, ["السطر الأول"]), (2, ["السطر", "الثاني"])])
+
+    def test_secret_redaction_in_debug_logger(self) -> None:
+        secrets = [
+            "AIzaSyDummySecretKey123456789",
+            "AQ.Ab8RN6DummyTokenValue987654321",
+            "sk-or-v1-abcdef0123456789abcdef",
+            "sk-proj-xyz9876543210abcdef",
+            "gsk_livekey1234567890abcdef",
+            "myCustomSecretKey99",
+        ]
+        for s in secrets:
+            redacted = subtrans.redact_secrets(f"Header Authorization: Bearer {s} | raw={s}", explicit_secret="myCustomSecretKey99")
+            self.assertNotIn(s, redacted)
+            self.assertIn("[REDACTED]", redacted)
+
+        with tempfile.TemporaryDirectory() as td:
+            log_file = Path(td) / "subtrans.debug.log"
+            redactor = subtrans.attach_debug_file_logger(str(log_file), explicit_secret="CustomKey778899")
+            self.assertIsNotNone(redactor)
+            try:
+                logging.info("Testing key AIzaSySecretKey000111222 and CustomKey778899")
+                for h in list(logging.getLogger().handlers):
+                    h.flush()
+                    if isinstance(h, logging.FileHandler):
+                        h.close()
+                        logging.getLogger().removeHandler(h)
+                content = log_file.read_text(encoding="utf-8")
+                self.assertNotIn("AIzaSySecretKey000111222", content)
+                self.assertNotIn("CustomKey778899", content)
+                self.assertIn("[REDACTED]", content)
+            finally:
+                for h in list(logging.getLogger().handlers):
+                    if isinstance(h, logging.FileHandler):
+                        h.close()
+                        logging.getLogger().removeHandler(h)
+
+    def test_provider_credential_resolution_and_error_cleaning(self) -> None:
+        raw_err = '[{"error": {"code": 400, "message": "API key not valid.\\nPlease pass a valid key."}}]'
+        clean = subtrans.extract_clean_api_error(raw_err)
+        self.assertNotIn("{", clean)
+        self.assertNotIn("\n", clean)
+        self.assertIn("API key not valid", clean)
+
+        saved_env = os.environ.copy()
+        try:
+            for k in (
+                "LLM_SUBTRANS_API_KEY",
+                "OPENAI_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "OPENROUTER_API_KEY",
+                "DEEPSEEK_API_KEY",
+                "GROQ_API_KEY",
+            ):
+                os.environ.pop(k, None)
+
+            os.environ["GEMINI_API_KEY"] = '"AIzaSyTestKey123456"'
+            key, base, model = subtrans.resolve_api_credentials("", "")
+            self.assertEqual(key, "AIzaSyTestKey123456")
+            self.assertIn("generativelanguage.googleapis.com", base)
+            self.assertEqual(model, "gemini-3-flash-preview")
+
+            os.environ.pop("GEMINI_API_KEY", None)
+            os.environ["OPENAI_API_KEY"] = "sk-proj-testkey123456"
+            _, base, model = subtrans.resolve_api_credentials("", "")
+            self.assertEqual(base, "https://api.openai.com/v1")
+            self.assertEqual(model, "gpt-4o-mini")
+
+            os.environ.pop("OPENAI_API_KEY", None)
+            key, base, model = subtrans.resolve_api_credentials("http://localhost:11434/v1", "qwen2.5:7b")
+            self.assertEqual(key, "local")
+            self.assertEqual(model, "qwen2.5:7b")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved_env)
+
+
+class StreamingPipelineAndResumeTests(unittest.TestCase):
+    def test_smart_resume_arabic_and_non_arabic(self) -> None:
+        src = [
+            subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["Hello!"]),
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["How are you?"]),
+            subtrans.DialogueCue(3, "00:00:05,000 --> 00:00:06,000", ["Goodbye!"]),
+        ]
+        # Cue 1 translated into Spanish, Cue 2 was untranslated English safety-net fallback
+        existing_es = [
+            subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["¡Hola!"]),
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["How are you?"]),
+        ]
+        prefix, history, rem = subtrans.match_resumable_prefix(iter(src), existing_es, target_is_arabic=False)
+        self.assertEqual(len(prefix), 1)
+        self.assertEqual(len(history), 1)
+        rem_list = list(rem)
+        self.assertEqual([c.seq for c in rem_list], [2, 3])
+
+    def test_e2e_sse_smart_resume_and_missing_cue_micropatch(self) -> None:
+        request_counter = {"calls": 0}
+
+        class MockSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                request_counter["calls"] += 1
+                call_no = request_counter["calls"]
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                user_msg = body["messages"][-1]["content"]
+                ndjson_part = user_msg.split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+
+                for item in items:
+                    # Simulate LLM accidentally skipping cue #3 on the primary batch call;
+                    # the micro-patch call (call_no == 2) will recover cue #3!
+                    if call_no == 1 and item["i"] == 3 and len(items) > 1:
+                        continue
+                    out_obj = json.dumps({"i": item["i"], "t": f"ترجمة السطر {item['i']}"}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src_srt = td_p / "episode.srt"
+                src_srt.write_text(
+                    "1\n00:00:01,000 --> 00:00:02,500\nLine one.\n\n"
+                    "2\n00:00:03,000 --> 00:00:04,000\n[door slams]\n\n"
+                    "3\n00:00:05,000 --> 00:00:06,500\nLine two.\n\n"
+                    "4\n00:00:07,000 --> 00:00:08,500\nLine three (dropped then patched).\n\n"
+                    "5\n00:00:09,000 --> 00:00:10,500\nLine four.\n",
+                    encoding="utf-8",
+                )
+                out_srt = td_p / "episode.ar.srt"
+                ipc_p = td_p / ".episode.abcd1234.progress"
+                dbg_p = td_p / "subtrans.debug.log"
+
+                # Pre-populate cue 1 to test Smart Resume simultaneously
+                out_srt.write_text(
+                    "1\n00:00:01,000 --> 00:00:02,500\n\u200fالسطر الأول المحفوظ\n\n",
+                    encoding="utf-8-sig",
+                )
+
+                env = os.environ.copy()
+                for k in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"):
+                    env.pop(k, None)
+
+                cmd = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "subtrans.py"),
+                    "--base-url", f"http://127.0.0.1:{port}/v1",
+                    "--model", "mock-model",
+                    "--subtitle-url", str(src_srt),
+                    "--output-path", str(out_srt),
+                    "--ipc-path", str(ipc_p),
+                    "--strip-sdh", "yes",
+                    "--debug-log", str(dbg_p),
+                ]
+                res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=15)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+                # Call 1 = main batch (skipped cue 3), Call 2 = micro-patch for cue 3
+                self.assertEqual(request_counter["calls"], 2)
+
+                cues = subtrans.load_existing_translated_cues(out_srt)
+                self.assertEqual(len(cues), 4)
+                self.assertIn("المحفوظ", cues[0].text_lines[0])
+                self.assertIn("ترجمة السطر 2", cues[1].text_lines[0])
+                self.assertIn("ترجمة السطر 3", cues[2].text_lines[0])
+                self.assertIn("ترجمة السطر 4", cues[3].text_lines[0])
+                self.assertFalse(ipc_p.with_suffix(".partial").exists())
+                self.assertTrue(dbg_p.is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

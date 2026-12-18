@@ -5,8 +5,10 @@ script-opts/llm_subtrans.conf
 .env
 .env.*
 
-# Runtime IPC & cache artifacts
+# Runtime IPC, logs & build artifacts
 cache/
+dist/
+*.log
 *.progress
 *.progress.tmp
 *.progress.cancel
