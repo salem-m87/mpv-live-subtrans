@@ -12,11 +12,17 @@
 
 [**العربية**](#-نظرة-عامة) · [**English**](#-english-documentation)
 
+<br>
+
+<img src="images/demo.gif" alt="mpv-live-subtrans live demo" width="680">
+
 </div>
 
 | <img src="images/01-live-streaming.jpg" alt="Live translation completed with Gemini 4 Helium" width="100%"> | <img src="images/02-dual-subtitles.jpg" alt="Dual subtitles mode (Alt+t)" width="100%"> |
 | :---: | :---: |
 | *البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (`Ctrl+t`)* | *وضع الترجمة المزدوجة (`Alt+t`)* |
+
+<p align="center"><sub><i>ملاحظة: اللقطات ملتقطة بخط ترجمة عربي مخصّص في <code>mpv.conf</code> — Note: Demo captured with a custom Arabic subtitle font in <code>mpv.conf</code>.</i></sub></p>
 
 ---
 
