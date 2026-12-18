@@ -375,7 +375,7 @@ class OpenAICompatClient:
             return None
         if any(k in m for k in ("gemini-3-flash", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash")):
             return "low" if fast_first_batch else "medium"
-        if "hydrogen" in m:
+        if "hydrogen" in m or "helium" in m:
             return "low"
         return None
 
@@ -383,7 +383,7 @@ class OpenAICompatClient:
         if is_local_base_url(self.base_url):
             return 120
         m = model.lower()
-        if any(k in m for k in ("hydrogen", "pro", "carbon", "neon", "reasoner", "o1", "o3")):
+        if any(k in m for k in ("hydrogen", "helium", "pro", "carbon", "neon", "reasoner", "o1", "o3")):
             return 60
         return 45
 

@@ -20,7 +20,7 @@ local CONF_NAME = "llm_subtrans"
 
 local GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 local GEMINI_DEFAULT_MODEL = "gemini-3-flash-preview"
-local GEMINI_DEFAULT_FALLBACKS = "gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen"
+local GEMINI_DEFAULT_FALLBACKS = "gemini-3-flash-preview,gemini-4-helium,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen"
 
 local options = {
     dest_lang = "Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)",
@@ -44,6 +44,8 @@ mp_options.read_options(options, CONF_NAME)
 
 local MODEL_META = {
     ["gemini-3-flash-preview"]        = { label = "Gemini 3 Flash", hint = "الأساسي المتوازن" },
+    ["gemini-4-helium"]               = { label = "Gemini 4 Helium", hint = "جديد وسريع الاستجابة" },
+    ["gemini-helium"]                 = { label = "Gemini Helium", hint = "جديد وسريع الاستجابة" },
     ["gemini-4-hydrogen"]             = { label = "Gemini 4 Hydrogen", hint = "قوي وسريع الاستجابة" },
     ["gemini-3.1-flash-lite"]         = { label = "Gemini 3.1 Flash-Lite", hint = "سريع ومستقر — حصة مرتفعة" },
     ["gemini-3.1-flash-lite-preview"] = { label = "Gemini 3.1 Flash-Lite Preview", hint = "سريع جداً — حصة إضافية" },

@@ -16,7 +16,7 @@ dest_lang=Natural Cinematic Modern Standard Arabic (فصحى سينمائية س
 # 3. Primary Model & Ordered Fallback Chain (Leave empty for automatic provider defaults)
 #    Gemini defaults:
 #      model=gemini-3-flash-preview
-#      fallback_models=gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen
+#      fallback_models=gemini-3-flash-preview,gemini-4-helium,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen
 model=
 fallback_models=
 
