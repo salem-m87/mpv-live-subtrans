@@ -14,6 +14,10 @@
 
 </div>
 
+| <img src="images/01-live-streaming.jpg" alt="Live translation completed with Gemini 4 Helium" width="100%"> | <img src="images/02-dual-subtitles.jpg" alt="Dual subtitles mode (Alt+t)" width="100%"> |
+| :---: | :---: |
+| *البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (`Ctrl+t`)* | *وضع الترجمة المزدوجة (`Alt+t`)* |
+
 ---
 
 <div dir="rtl">
@@ -197,4 +201,5 @@ Ctrl+T script-binding llm_subtrans/open_menu
 ## 📜 Credits & License
 
 - Inspired by the live subtitle streaming concept of [sorz/mpv-llm-subtrans](https://github.com/sorz/mpv-llm-subtrans), independently engineered from scratch as a zero-dependency NDJSON streaming engine.
+- Demo screenshots feature *Tears of Steel* — © Blender Foundation | [mango.blender.org](https://mango.blender.org/) (CC-BY 3.0).
 - Released under the [MIT License](LICENSE).
