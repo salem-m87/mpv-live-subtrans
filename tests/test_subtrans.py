@@ -296,6 +296,164 @@ class StreamingPipelineAndResumeTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_circuit_breaker_temporary_cooldown_vs_permanent_404(self) -> None:
+        class FakeClient:
+            def __init__(self, responses):
+                self.responses = list(responses)
+                self.calls = []
+
+            def stream_chat(self, model, messages, fast_first_batch=False, reporter=None):
+                self.calls.append(model)
+                action = self.responses.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                yield action, "stop"
+
+        exhausted = set()
+        cooldowns = {}
+        msgs = [{"role": "user", "content": "hi"}]
+
+        # 1. Primary hits transient 503 -> rotates to backup and places primary in cooldown (NOT exhausted!)
+        client = FakeClient([
+            subtrans.RateLimitOrTransientError("HTTP 503 overloaded", code=503),
+            '{"i": 1, "t": "تم"}\n',
+            '{"i": 2, "t": "حسناً"}\n',
+        ])
+        out1 = list(subtrans.stream_ndjson_with_patience(
+            client, ["primary", "backup"], exhausted, msgs,
+            cooldown_models=cooldowns, transient_cooldown_secs=0.05,
+        ))
+        self.assertEqual(out1[0][2], "backup")
+        self.assertNotIn("primary", exhausted)
+        self.assertIn("primary", cooldowns)
+
+        # 2. Simulate cooldown expiry -> primary is eligible again and succeeds
+        cooldowns["primary"] = 0.0
+        out2 = list(subtrans.stream_ndjson_with_patience(
+            client, ["primary", "backup"], exhausted, msgs,
+            cooldown_models=cooldowns, transient_cooldown_secs=0.05,
+        ))
+        self.assertEqual(out2[0][2], "primary")
+        self.assertNotIn("primary", cooldowns)
+
+        # 3. 404 permanently adds model to exhausted_models
+        client404 = FakeClient([
+            subtrans.RateLimitOrTransientError("HTTP 404 missing", code=404, daily_quota_exhausted=True),
+            '{"i": 3, "t": "بديل"}\n',
+        ])
+        out3 = list(subtrans.stream_ndjson_with_patience(
+            client404, ["dead-model", "backup"], exhausted, msgs,
+            cooldown_models=cooldowns,
+        ))
+        self.assertEqual(out3[0][2], "backup")
+        self.assertIn("dead-model", exhausted)
+
+    def test_no_empty_srt_or_partial_left_on_early_api_error(self) -> None:
+        class FailingHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error": {"message": "Invalid API key"}}')
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FailingHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src_srt = td_p / "ep.srt"
+                src_srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n", encoding="utf-8")
+                out_srt = td_p / "ep.ar.srt"
+                ipc_p = td_p / ".ep.11112222.progress"
+
+                cmd = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "subtrans.py"),
+                    "--base-url", f"http://127.0.0.1:{port}/v1",
+                    "--model", "bad-key-test",
+                    "--subtitle-url", str(src_srt),
+                    "--output-path", str(out_srt),
+                    "--ipc-path", str(ipc_p),
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertFalse(out_srt.exists(), "0-byte .ar.srt must NOT be left on early error!")
+                self.assertFalse(ipc_p.with_suffix(".partial").exists(), ".partial must NOT be left on early error!")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_untranslated_fallback_count_reported_when_micropatch_fails(self) -> None:
+        class DropCueHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                ndjson_part = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                for item in items:
+                    if item["i"] == 2:
+                        continue  # Drop cue 2 in both primary and micro-patch requests
+                    out_obj = json.dumps({"i": item["i"], "t": f"مترجم {item['i']}"}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DropCueHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src_srt = td_p / "drop.srt"
+                src_srt.write_text(
+                    "1\n00:00:01,000 --> 00:00:02,000\nOne.\n\n"
+                    "2\n00:00:03,000 --> 00:00:04,000\nTwo.\n\n"
+                    "3\n00:00:05,000 --> 00:00:06,000\nThree.\n",
+                    encoding="utf-8",
+                )
+                out_srt = td_p / "drop.ar.srt"
+                ipc_p = td_p / ".drop.33334444.progress"
+                cmd = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "subtrans.py"),
+                    "--base-url", f"http://127.0.0.1:{port}/v1",
+                    "--model", "mock",
+                    "--subtitle-url", str(src_srt),
+                    "--output-path", str(out_srt),
+                    "--ipc-path", str(ipc_p),
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                state = json.loads(ipc_p.read_text(encoding="utf-8"))
+                self.assertEqual(state["phase"], "done")
+                self.assertEqual(state["untranslated_fallback_count"], 1)
+                self.assertIn("1", state["status_ar"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_smart_resume_handles_truncated_partial_tail(self) -> None:
+        src = [
+            subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["First."]),
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["Second."]),
+            subtrans.DialogueCue(3, "00:00:05,000 --> 00:00:06,000", ["Third."]),
+        ]
+        truncated_srt = "1\n00:00:01,000 --> 00:00:02,000\n\u200fالأول.\n\n2\n00:00:03,000 -->"
+        parsed = list(subtrans.read_srt_vtt_stream(io.StringIO(truncated_srt)))
+        prefix, _, rem = subtrans.match_resumable_prefix(iter(src), parsed, target_is_arabic=True)
+        self.assertEqual(len(prefix), 1)
+        self.assertEqual([c.seq for c in rem], [2, 3])
+
 
 if __name__ == "__main__":
     unittest.main()

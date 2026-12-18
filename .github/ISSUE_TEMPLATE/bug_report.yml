@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a bug or translation issue in mpv-live-subtrans
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! **Never paste or attach `llm_subtrans.conf` or any API key.**
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly (and what you expected to happen).
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: mpv & Python versions
+      placeholder: e.g. mpv 0.42.0 / Python 3.12 / ffmpeg installed?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: track_type
+    attributes:
+      label: Subtitle source
+      options:
+        - Embedded track inside video (MKV/MP4)
+        - External .srt file
+        - External .vtt / .ass / .ssa file
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Provider & model
+      placeholder: e.g. Gemini / gemini-3-flash-preview
+    validations:
+      required: true
+
+  - type: textarea
+    id: debug_log
+    attributes:
+      label: Diagnostic log (optional)
+      description: |
+        Enable `debug_log=yes` in `script-opts/llm_subtrans.conf`, reproduce the issue,
+        and paste the relevant lines from `cache/llm_subtrans_subtitles/subtrans.debug.log`.
+        (API keys are redacted automatically, though filenames/dialogue lines may appear.)
+      render: text

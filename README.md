@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B%20(Zero%20Deps)-3776AB.svg)](https://www.python.org/)
-[![mpv 0.35+](https://img.shields.io/badge/mpv-0.35%2B-67216F.svg)](https://mpv.io/)
+[![mpv 0.36+](https://img.shields.io/badge/mpv-0.36%2B-67216F.svg)](https://mpv.io/)
 [![Tests](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml/badge.svg)](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml)
 
 [**العربية**](#-نظرة-عامة) · [**English**](#-english-documentation)
@@ -43,7 +43,7 @@
 
 ## ⚙️ ما تحتاجه
 
-1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.35+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
+1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.36+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
 2. **بيئة [Python](https://www.python.org/)** بالإصدار <span dir="ltr">`3.8+`</span> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)).
 3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل ملفات الفيديو <span dir="ltr">`MKV/MP4`</span>؛ غير مطلوبة لملفات الترجمة الخارجية)*.
 4. **مفتاح <span dir="ltr">Gemini API</span>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
@@ -52,7 +52,7 @@
 
 ## 🚀 التثبيت
 
-1. أغلق مشغّل `mpv`، ثم حمّل ملف الحزمة الجاهزة <span dir="ltr">[`mpv-live-subtrans-v1.0.0.zip`](../../releases/latest)</span> من صفحة [الإصدارات (Releases)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
+1. أغلق مشغّل `mpv`، ثم حمّل أحدث حزمة جاهزة (<span dir="ltr">`.zip`</span>) من صفحة [الإصدارات (Releases / Latest)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
 2. فك الضغط مباشرة داخل مجلد إعدادات `mpv` الخاص بنظامك:
 
 | النظام | مسار مجلد إعدادات `mpv` |
@@ -146,7 +146,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 
 - **ترجمات Blu-ray الصورية (<span dir="ltr">`PGS / VobSub`</span>):** بعض نسخ Blu-ray الخام تحتوي على ترجمة كصور نقطية وليس كنص؛ إذا كان في الفيلم مسار نصي آخر سيتحول إليه السكربت تلقائياً، أما إن كان صورياً بالكامل فأضف أي ملف <span dir="ltr">`.srt`</span> خارجي للفيديو ثم اضغط <span dir="ltr">`Ctrl+t`</span>.
 - **رسالة «تهدئة حدّ الدقيقة»:** طبيعية في الخطة المجانية لـ Gemini عند تجاوز عدد الطلبات المسموح في الدقيقة؛ يعرض السكربت عداداً تنازلياً حياً ويستأنف البث من تلقاء نفسه، بينما تستمر أنت بالمشاهدة لأن البث يسبق سرعة التشغيل.
-- **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ (المحرك يطمس مفتاح الـ API تلقائياً من السجل).
+- **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ. المحرك يطمس مفتاح الـ API تلقائياً، لكن **لا ترفق ملف <span dir="ltr">`llm_subtrans.conf`</span> أبداً**، واعلم أن السجل قد يحتوي على أسماء الملفات أو بعض أسطر الحوار.
 
 ## 🗑️ الإزالة
 
@@ -171,13 +171,13 @@ Ctrl+T script-binding llm_subtrans/open_menu
 - **Multi-Language & Automatic RTL BiDi Support:** Defaults to natural cinematic Arabic (with automatic `U+200F` Right-to-Left Marks for proper punctuation placement), and adapts cleanly to any `dest_lang` (Spanish, French, Turkish, English, etc.).
 
 ### What You Need
-1. **[mpv](https://mpv.io/)** `0.35+` (`uosc` is completely optional).
+1. **[mpv](https://mpv.io/)** `0.36+` (`uosc` is completely optional).
 2. **[Python](https://www.python.org/)** `3.8+` (or [`uv`](https://docs.astral.sh/uv/)) — standard library only.
 3. **[FFmpeg](https://ffmpeg.org/)** *(only required for embedded video subtitle tracks)*.
 4. A free **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/apikey) (or any OpenAI-compatible API key).
 
 ### Installation
-1. Download [`mpv-live-subtrans-v1.0.0.zip`](../../releases/latest) from [Releases](../../releases/latest) (or copy `scripts/llm-subtrans/` from this repository) and extract it directly into your `mpv` configuration folder:
+1. Download the latest release `.zip` from [Releases (Latest)](../../releases/latest) (or copy `scripts/llm-subtrans/` from this repository) and extract it directly into your `mpv` configuration folder:
    - **Windows (Standard):** `%APPDATA%\mpv\`
    - **Windows (Portable):** `<mpv-dir>\portable_config\` *(or `<mpv-dir>\`)*
    - **Linux / macOS:** `~/.config/mpv/`
@@ -193,7 +193,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 - **`Ctrl+Shift+t`** — Open interactive `uosc` menu (if `uosc` is installed) or cycle configured models
 
 ### Diagnostics & Uninstall
-- **Diagnostic Logging:** Set `debug_log=yes` in `script-opts/llm_subtrans.conf` to write a sanitized log file (`subtrans.debug.log`, with all API keys automatically redacted) inside `cache/llm_subtrans_subtitles/` when reporting bugs.
+- **Diagnostic Logging:** Set `debug_log=yes` in `script-opts/llm_subtrans.conf` to write a sanitized log file (`subtrans.debug.log`, with all API keys automatically redacted) inside `cache/llm_subtrans_subtitles/` when reporting bugs. **Never attach `llm_subtrans.conf`** — and note that debug logs may contain media filenames or dialogue lines.
 - **Uninstall:** Delete `scripts/llm-subtrans` and `script-opts/llm_subtrans.conf` from your `mpv` config folder. Previously saved `.srt` files next to your videos remain untouched.
 
 ---

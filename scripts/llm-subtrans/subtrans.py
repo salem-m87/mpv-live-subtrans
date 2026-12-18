@@ -1227,16 +1227,33 @@ def stream_ndjson_with_patience(
     batch_label: str = "",
     max_attempts_per_model: int = 4,
     fast_first_batch: bool = False,
+    cooldown_models: Optional[Dict[str, float]] = None,
+    transient_cooldown_secs: float = 180.0,
 ) -> Iterator[Tuple[int, List[str], str]]:
     """
-    Streams `(seq, translated_lines, model_used)` with a session-level Circuit Breaker:
-      - Models hitting daily quota (`PerDay`), `404`, or overload/timeout (`503`/`504`)
-        rotate immediately when fallback models are configured.
+    Streams `(seq, translated_lines, model_used)` with a two-tier Circuit Breaker:
+      - Permanent session exclusion (`exhausted_models`): `PerDay` quota exhaustion or `404`.
+      - Temporary cooldown (`cooldown_models`, default 180s): transient `500/502/503/504/529`,
+        allowing the primary model to be retried on later batches of a long film.
       - Per-minute rate limits (`429 RPM`) pause with a 1-second live OSD countdown.
       - Empty or safety-filtered responses retry/rotate automatically.
     """
     wait_schedule = [6.0, 12.0, 20.0]
-    candidates = [m for m in model_chain if m not in exhausted_models] or [model_chain[-1]]
+    cooldowns = cooldown_models if cooldown_models is not None else {}
+    now_mono = time.monotonic()
+    candidates = [
+        m
+        for m in model_chain
+        if m not in exhausted_models and cooldowns.get(m, 0.0) <= now_mono
+    ]
+    if not candidates:
+        # All models are either permanently exhausted or in temporary cooldown:
+        # pick non-exhausted models sorted by earliest cooldown expiry.
+        non_exhausted = [m for m in model_chain if m not in exhausted_models]
+        if non_exhausted:
+            candidates = sorted(non_exhausted, key=lambda m: cooldowns.get(m, 0.0))
+        else:
+            candidates = [model_chain[-1]]
     last_err: Optional[Exception] = None
 
     for m_idx, current_model in enumerate(candidates):
@@ -1285,6 +1302,7 @@ def stream_ndjson_with_patience(
                         retry_after=3.0,
                         code=502,
                     )
+                cooldowns.pop(current_model, None)
                 return
 
             except CancelledError:
@@ -1297,6 +1315,7 @@ def stream_ndjson_with_patience(
 
                 if err.daily_quota_exhausted:
                     exhausted_models.add(current_model)
+                    cooldowns.pop(current_model, None)
                     if has_next_model:
                         next_m = candidates[m_idx + 1]
                         logging.warning("Quota/404 on %s -> rotating to %s", current_model, next_m)
@@ -1314,20 +1333,26 @@ def stream_ndjson_with_patience(
                     ) from err
 
                 if err.code in (500, 502, 503, 504, 529) and has_next_model:
-                    exhausted_models.add(current_model)
+                    cooldowns[current_model] = time.monotonic() + transient_cooldown_secs
                     next_m = candidates[m_idx + 1]
-                    logging.warning("Model %s overloaded/timed out (%s) -> rotating to %s", current_model, err.code, next_m)
+                    logging.warning(
+                        "Model %s overloaded/timed out (%s) -> temporary %ds cooldown, rotating to %s",
+                        current_model,
+                        err.code,
+                        int(transient_cooldown_secs),
+                        next_m,
+                    )
                     if reporter is not None:
                         reporter.write(
                             phase="fallback",
-                            status_ar=f"استجابة بطيئة أو مزدحمة من {current_model}؛ التحويل إلى {next_m}...",
+                            status_ar=f"استجابة بطيئة أو مزدحمة من {current_model}؛ التحويل مؤقتاً إلى {next_m}...",
                             active_model=next_m,
                         )
                     break
 
                 if attempt >= max_attempts_per_model - 1:
                     if has_next_model:
-                        exhausted_models.add(current_model)
+                        cooldowns[current_model] = time.monotonic() + transient_cooldown_secs
                         break
                     raise RuntimeError(f"تعذّر إكمال الطلب بعد عدة محاولات ({current_model}): {err}") from err
 
@@ -1349,9 +1374,10 @@ def patch_missing_interior_cues(
     staged: Dict[int, DialogueCue],
     missing_indices: List[int],
     reporter: Optional[IPCReporter] = None,
-) -> None:
+    cooldown_models: Optional[Dict[str, float]] = None,
+) -> int:
     if not missing_indices:
-        return
+        return 0
 
     logging.info("Micro-patching %d dropped cue(s): %s", len(missing_indices), [batch_raw[i].seq for i in missing_indices])
     if reporter is not None:
@@ -1393,6 +1419,7 @@ def patch_missing_interior_cues(
             batch_label="ترقيع الأسطر المفقودة",
             max_attempts_per_model=3,
             fast_first_batch=True,
+            cooldown_models=cooldown_models,
         ):
             idx = seq_to_idx.get(seq)
             if idx is not None and idx not in staged:
@@ -1403,12 +1430,15 @@ def patch_missing_interior_cues(
     except Exception as err:
         logging.warning("Micro-patch warning: %s", err)
 
+    fallback_count = 0
     for idx in missing_indices:
         if idx not in staged:
+            fallback_count += 1
             src_clean = batch_cleaned[idx]
             src_raw = batch_raw[idx]
             logging.warning("Safety-net preserving source text at seq #%d to maintain sync.", src_raw.seq)
             staged[idx] = DialogueCue(src_raw.seq, src_raw.time_line, src_clean.text_lines, src_raw.pos_tag)
+    return fallback_count
 
 
 def build_system_prompt(dest_lang: str, extra_prompt: str) -> str:
@@ -1441,9 +1471,11 @@ def run_translation_batches(
     cues: Iterator[DialogueCue],
     initial_history: Optional[List[Tuple[DialogueCue, DialogueCue]]] = None,
     reporter: Optional[IPCReporter] = None,
+    stats: Optional[Dict[str, int]] = None,
 ) -> Iterator[DialogueCue]:
     history: List[Tuple[DialogueCue, DialogueCue]] = list(initial_history or [])[-8:]
     exhausted_models: set[str] = set()
+    cooldown_models: Dict[str, float] = {}
     active_model = model_chain[0]
 
     batch_num = 0
@@ -1486,7 +1518,15 @@ def run_translation_batches(
             ]
 
             highest_idx = emitted_ptr - 1
-            ordered_chain = [active_model] + [m for m in model_chain if m != active_model]
+            # Prefer active model unless its temporary cooldown is active; once the primary model's
+            # cooldown expires, put the primary model first again so long films recover full quality.
+            now_mono = time.monotonic()
+            primary_model = model_chain[0]
+            if primary_model not in exhausted_models and cooldown_models.get(primary_model, 0.0) <= now_mono:
+                ordered_chain = list(model_chain)
+            else:
+                ordered_chain = [active_model] + [m for m in model_chain if m != active_model]
+
             for seq, trans_lines, used_model in stream_ndjson_with_patience(
                 client,
                 ordered_chain,
@@ -1495,6 +1535,7 @@ def run_translation_batches(
                 reporter=reporter,
                 batch_label=f"الدفعة {batch_num}",
                 fast_first_batch=(batch_num == 1),
+                cooldown_models=cooldown_models,
             ):
                 active_model = used_model
                 idx = seq_to_idx.get(seq)
@@ -1517,7 +1558,7 @@ def run_translation_batches(
                 missing = [i for i in range(emitted_ptr, highest_idx + 1) if i not in staged]
                 if missing:
                     patch_chain = [active_model] + [m for m in model_chain if m != active_model]
-                    patch_missing_interior_cues(
+                    fallback_added = patch_missing_interior_cues(
                         client=client,
                         model_chain=patch_chain,
                         exhausted_models=exhausted_models,
@@ -1528,7 +1569,10 @@ def run_translation_batches(
                         staged=staged,
                         missing_indices=missing,
                         reporter=reporter,
+                        cooldown_models=cooldown_models,
                     )
+                    if stats is not None and fallback_added > 0:
+                        stats["untranslated_fallback_count"] = stats.get("untranslated_fallback_count", 0) + fallback_added
                 while emitted_ptr in staged:
                     ready = staged.pop(emitted_ptr)
                     history.append((cleaned_window[emitted_ptr], ready))
@@ -1793,11 +1837,22 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             yield c
         yield from remaining_cues
 
-    partial_marker.write_text(str(int(time.time())), encoding="utf-8")
-
+    # Lazy file creation: do NOT create `srt_path` or `.partial` until at least one cue
+    # is ready to write, preventing stale 0-byte `.ar.srt` files on early API/network errors.
     wrote_any = False
-    with srt_path.open("w", encoding="utf-8-sig") as srt_out:
+    srt_out: Optional[IO[str]] = None
+    stats: Dict[str, int] = {"untranslated_fallback_count": 0}
+
+    def _ensure_output_open() -> IO[str]:
+        nonlocal srt_out
+        if srt_out is None:
+            partial_marker.write_text(str(int(time.time())), encoding="utf-8")
+            srt_out = srt_path.open("w", encoding="utf-8-sig")
+        return srt_out
+
+    try:
         if resumed_prefix:
+            fh = _ensure_output_open()
             logging.info(
                 "Smart Resume: restored %d translated cues; continuing from #%d.",
                 len(resumed_prefix),
@@ -1805,9 +1860,9 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             )
             for cue in resumed_prefix:
                 wrote_any = True
-                srt_out.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
-                srt_out.write("\n\n")
-            srt_out.flush()
+                fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
+                fh.write("\n\n")
+            fh.flush()
             last_resumed = resumed_prefix[-1]
             reporter.write(
                 phase="resuming",
@@ -1827,13 +1882,15 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             cues=chained_remaining(),
             initial_history=resume_history,
             reporter=reporter,
+            stats=stats,
         )
 
         for cue in stream:
+            fh = _ensure_output_open()
             wrote_any = True
-            srt_out.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
-            srt_out.write("\n\n")
-            srt_out.flush()
+            fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
+            fh.write("\n\n")
+            fh.flush()
 
             reporter.write(
                 phase="streaming",
@@ -1841,17 +1898,41 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                 last_seq=cue.seq,
                 last_ts=cue.time_bounds_ms,
             )
+    finally:
+        if srt_out is not None:
+            try:
+                srt_out.close()
+            except Exception:
+                pass
+        if not wrote_any and not resumed_prefix:
+            partial_marker.unlink(missing_ok=True)
+            try:
+                if srt_path.is_file() and srt_path.stat().st_size == 0:
+                    srt_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     if not wrote_any:
-        partial_marker.unlink(missing_ok=True)
-        try:
-            srt_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise RuntimeError("لم يتم العثور على أي أسطر حوارية قابلة للترجمة في المسار المحدد.")
 
     partial_marker.unlink(missing_ok=True)
-    reporter.write(phase="done", status_ar="اكتملت ترجمة الحوار الصافي بالكامل ✓")
+    fb_count = stats.get("untranslated_fallback_count", 0)
+    if fb_count > 0:
+        done_msg = f"اكتملت الترجمة ({fb_count} سطر بقي بنصه الأصلي للحفاظ على التزامن)"
+    else:
+        done_msg = "اكتملت ترجمة الحوار الصافي بالكامل ✓"
+    write_ipc_atomic(
+        ipc_path,
+        {
+            "last_seq": reporter.last_seq,
+            "last_timestamp_millis": list(reporter.last_ts),
+            "phase": "done",
+            "status_ar": done_msg,
+            "active_model": reporter.active_model,
+            "wait_remaining": 0,
+            "untranslated_fallback_count": fb_count,
+        },
+    )
 
 
 def main() -> None:

@@ -1005,12 +1005,13 @@ local function llm_subtrans_translate(opts_override)
     local m_info = get_model_info(options.model)
     local active_model_label = m_info.label
 
+    local RLM_UTF8 = "\226\128\143" -- U+200F Right-to-Left Mark (Lua 5.1/LuaJIT safe)
     local function show(status_msg, color_prefix)
         if my_run_id ~= active_run_id then return end
         local c = color_prefix or ""
         local safe_label = escape_ass_text(active_model_label)
         local safe_msg = escape_ass_text(status_msg)
-        ov.data = "{\\an7}{\\b1}{\\fs28}LLM SubTrans (" .. safe_label .. "){\\b0} - " .. c .. safe_msg
+        ov.data = "{\\an7}{\\b1}{\\fs28}LLM SubTrans (" .. safe_label .. "){\\b0} - " .. c .. RLM_UTF8 .. safe_msg .. RLM_UTF8
         ov:update()
     end
 
@@ -1188,7 +1189,13 @@ local function llm_subtrans_translate(opts_override)
         elseif file_exists(srt_path) then
             mp.commandv("sub-add", srt_path, "select", track_display_title, lang_code)
         end
-        show("اكتملت ترجمة الحوار بالكامل ✓", ASS_COLOR_GREEN)
+        local final_state = read_ipc_json()
+        local fb_count = final_state and tonumber(final_state["untranslated_fallback_count"]) or 0
+        if fb_count > 0 then
+            show("اكتملت الترجمة (" .. tostring(fb_count) .. " سطر بقي بنصه الأصلي للحفاظ على التزامن)", ASS_COLOR_AMBER)
+        else
+            show("اكتملت ترجمة الحوار بالكامل ✓", ASS_COLOR_GREEN)
+        end
         finish_run()
     end)
 
