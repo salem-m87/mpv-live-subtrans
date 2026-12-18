@@ -81,6 +81,11 @@ local SUPPORTED_EXT_SUBS = {
 local ASS_COLOR_RED = "{\\c&H8899FF&}"
 local ASS_COLOR_GREEN = "{\\c&H99FF88&}"
 local ASS_COLOR_AMBER = "{\\c&H55CCFF&}"
+local RLM_UTF8 = "\226\128\143" -- U+200F Right-to-Left Mark (Lua 5.1/LuaJIT safe)
+
+local function osd_ar(msg_text, duration)
+    mp.osd_message("LLM SubTrans: " .. RLM_UTF8 .. tostring(msg_text) .. RLM_UTF8, duration or 3.5)
+end
 
 local function detect_is_windows()
     local platform = mp.get_property("platform")
@@ -910,7 +915,7 @@ local function llm_subtrans_translate(opts_override)
 
     local raw_video_path = mp.get_property("path")
     if not raw_video_path or raw_video_path == "" then
-        mp.osd_message("LLM SubTrans: لا يوجد فيديو قيد التشغيل", 3)
+        osd_ar("لا يوجد فيديو قيد التشغيل", 3)
         return
     end
 
@@ -933,13 +938,13 @@ local function llm_subtrans_translate(opts_override)
             mp.commandv("sub-add", srt_path, "select", track_display_title, lang_code)
             active_translated_path = srt_path
             update_uosc_button()
-            mp.osd_message("LLM SubTrans: تم تفعيل الترجمة المكتملة مسبقاً ✓", 3.5)
+            osd_ar("تم تفعيل الترجمة المكتملة مسبقاً ✓", 3.5)
             return
         elseif cur_sid ~= loaded_id then
             mp.set_property_number("sid", loaded_id)
             active_translated_path = srt_path
             update_uosc_button()
-            mp.osd_message("LLM SubTrans: تم التبديل إلى الترجمة المحفوظة ✓", 3.5)
+            osd_ar("تم التبديل إلى الترجمة المحفوظة ✓", 3.5)
             return
         end
 
@@ -947,8 +952,8 @@ local function llm_subtrans_translate(opts_override)
         if now > retranslate_confirm_until then
             retranslate_confirm_until = now + 4.5
             local m = get_model_info(options.model)
-            mp.osd_message(
-                "LLM SubTrans: الترجمة مكتملة ومفعّلة — اضغط Ctrl+t مجدداً خلال 4 ثوانٍ لإعادة ترجمتها من الصفر عبر " .. m.label,
+            osd_ar(
+                "الترجمة مكتملة ومفعّلة — اضغط Ctrl+t مجدداً خلال 4 ثوانٍ لإعادة ترجمتها من الصفر عبر " .. m.label,
                 4.5
             )
             return
@@ -980,7 +985,6 @@ local function llm_subtrans_translate(opts_override)
     local m_info = get_model_info(options.model)
     local active_model_label = m_info.label
 
-    local RLM_UTF8 = "\226\128\143" -- U+200F Right-to-Left Mark (Lua 5.1/LuaJIT safe)
     local function show(status_msg, color_prefix)
         if my_run_id ~= active_run_id then return end
         local c = color_prefix or ""
@@ -1257,7 +1261,7 @@ local function toggle_dual_subtitles()
     local sec = mp.get_property("secondary-sid")
     if sec and sec ~= "no" then
         mp.set_property("secondary-sid", "no")
-        mp.osd_message("LLM SubTrans: تم إيقاف الترجمة المزدوجة", 3)
+        osd_ar("تم إيقاف الترجمة المزدوجة", 3)
         update_uosc_menu()
         return
     end
@@ -1270,26 +1274,26 @@ local function toggle_dual_subtitles()
 
     local cur_sid = tonumber(mp.get_property("sid"))
     if not src_id then
-        mp.osd_message("LLM SubTrans: لا يوجد مسار مصدر لتفعيله كترجمة ثانوية", 3.5)
+        osd_ar("لا يوجد مسار مصدر لتفعيله كترجمة ثانوية", 3.5)
         return
     end
     if src_id == cur_sid then
-        mp.osd_message("LLM SubTrans: مسار المصدر معروض حالياً؛ ابدأ الترجمة أولاً بـ Ctrl+t", 3.5)
+        osd_ar("مسار المصدر معروض حالياً؛ ابدأ الترجمة أولاً بـ Ctrl+t", 3.5)
         return
     end
 
     mp.set_property_number("secondary-sid", src_id)
-    mp.osd_message("LLM SubTrans: تم تفعيل الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)", 3.5)
+    osd_ar("تم تفعيل الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)", 3.5)
     update_uosc_menu()
 end
 
 local function toggle_strip_sdh()
     options.strip_sdh = not options.strip_sdh
     persist_conf_key("strip_sdh", options.strip_sdh and "yes" or "no")
-    mp.osd_message(
+    osd_ar(
         options.strip_sdh
-            and "LLM SubTrans: تم تفعيل تنقية الحوار الصافي (إزالة [يتنهد] والمؤثرات SDH)"
-            or "LLM SubTrans: تم إيقاف تنقية SDH (ترجمة كافة الأوصاف الصوتية)",
+            and "تم تفعيل تنقية الحوار الصافي (إزالة [يتنهد] والمؤثرات SDH)"
+            or "تم إيقاف تنقية SDH (ترجمة كافة الأوصاف الصوتية)",
         3.5
     )
     update_uosc_menu()
@@ -1301,7 +1305,7 @@ local function switch_model(new_model_id)
     VERIFIED_MODELS = build_configured_models()
     persist_conf_key("model", new_model_id)
     local m = get_model_info(new_model_id)
-    mp.osd_message("LLM SubTrans: تم اختيار نموذج " .. m.label .. " — " .. m.hint, 3.5)
+    osd_ar("تم اختيار نموذج " .. m.label .. " — " .. m.hint, 3.5)
     update_uosc_button()
     update_uosc_menu()
 end
