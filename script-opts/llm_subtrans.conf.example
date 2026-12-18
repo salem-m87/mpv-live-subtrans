@@ -1,0 +1,45 @@
+# ============================================================================
+# mpv-live-subtrans — Example Configuration
+# Copy this file to `<mpv-config>/script-opts/llm_subtrans.conf`
+# (Remember: mpv script-opts format uses `key=value` with NO spaces around `=`)
+# ============================================================================
+
+# 1. API Key (Required unless set via GEMINI_API_KEY / OPENAI_API_KEY env var, or using localhost)
+#    Get a free Gemini API key from Google AI Studio: https://aistudio.google.com/apikey
+api_key=
+
+# 2. Target Language & Output Code
+#    Default translates into natural cinematic Modern Standard Arabic (.ar.srt)
+dest_lang=Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)
+# target_lang_code=ar
+
+# 3. Primary Model & Ordered Fallback Chain (Leave empty for automatic provider defaults)
+#    Gemini defaults:
+#      model=gemini-3-flash-preview
+#      fallback_models=gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen
+model=
+fallback_models=
+
+# 4. OpenAI-Compatible Endpoint Base URL (Leave empty to auto-detect from API key)
+#    Auto-detects Gemini (AIza.../AQ...), OpenAI (sk-...), OpenRouter (sk-or-...), Groq (gsk_...), DeepSeek, or Localhost
+#    Example for local Ollama: base_url=http://localhost:11434/v1
+base_url=
+
+# 5. Streaming Batch Sizes
+#    `first_batch_size` is kept small so the first translated lines appear within seconds
+first_batch_size=20
+batch_size=120
+
+# 6. Pure-Dialogue SDH Filter & Output Saving
+#    `strip_sdh=yes` removes [sighs], (whispers), SPEAKER:, and ♪ music cues while preserving exact timestamps
+strip_sdh=yes
+save_next_to_video=yes
+output_dir=~~/cache/llm_subtrans_subtitles
+
+# 7. Optional Custom Translation Instructions (appended to the system prompt)
+extra_prompt=
+
+# 8. Optional Executable Paths (Leave empty for automatic cross-platform discovery)
+python_bin=
+ffmpeg_bin=
+skip_env_check=no

@@ -1,0 +1,28 @@
+# Never commit real configuration files containing API keys
+llm_subtrans.conf
+script-opts/llm_subtrans.conf
+*.conf.local
+.env
+.env.*
+
+# Runtime IPC & cache artifacts
+cache/
+*.progress
+*.progress.tmp
+*.progress.cancel
+*.partial
+*.tmp
+
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
