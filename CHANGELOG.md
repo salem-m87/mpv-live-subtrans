@@ -2,6 +2,14 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v1.0.5] - 2026-12-20
+
+### Fixed
+- **Unified env var precedence between Lua and Python:** `subtrans.py` now checks `GEMINI_API_KEY` / `GOOGLE_API_KEY` before `OPENAI_API_KEY`, matching `main.lua` so having both variables set never sends an OpenAI key to the Gemini endpoint.
+- **Restored `--script-opts=llm_subtrans-api_key=...` safely:** When an API key is passed via mpv CLI `--script-opts` (no `.conf` file or overriding `.conf`), `main.lua` writes it to a short-lived `--key-file` that `subtrans.py` reads once and deletes immediately — keeping `mpv --log-file` completely free of secrets.
+- **Pre-flight HTTP redirect validation:** Added a strict `HTTPRedirectHandler` inside `fetch_http_subtitle` to reject redirects to non-HTTP(S) schemes *before* following them.
+- **Broadened `400/422` `reasoning_effort` retry match:** Added `"unsupported"` alongside `"reasoning"`, `"thinking"`, `"unknown"`, and `"unrecognized"` when retrying without `reasoning_effort`.
+
 ## [v1.0.4] - 2026-12-19
 
 ### Added

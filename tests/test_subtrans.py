@@ -185,6 +185,21 @@ class NDJSONAndSecurityTests(unittest.TestCase):
             self.assertEqual(key, "local")
             self.assertEqual(model, "qwen2.5:7b")
 
+            # Verify env precedence matches main.lua: GEMINI_API_KEY wins over OPENAI_API_KEY
+            os.environ["OPENAI_API_KEY"] = "sk-proj-testkey123456"
+            os.environ["GEMINI_API_KEY"] = "AIzaSyGeminiWins999"
+            key, base, model = subtrans.resolve_api_credentials("", "")
+            self.assertEqual(key, "AIzaSyGeminiWins999")
+            self.assertIn("generativelanguage.googleapis.com", base)
+            self.assertEqual(model, "gemini-3-flash-preview")
+
+            # Verify ephemeral --key-file reading & immediate deletion
+            with tempfile.TemporaryDirectory() as td:
+                kf = Path(td) / "ephemeral.key"
+                kf.write_text('"AIzaSyEphemeralKey123"', encoding="utf-8")
+                self.assertEqual(subtrans.consume_key_file(str(kf)), "AIzaSyEphemeralKey123")
+                self.assertFalse(kf.exists(), "Ephemeral key file must be deleted immediately after read!")
+
             # Verify reading api_key directly from --conf-path (prevents mpv --log-file env leaks)
             with tempfile.TemporaryDirectory() as td:
                 conf_p = Path(td) / "llm_subtrans.conf"
@@ -610,8 +625,9 @@ class V104FeatureTests(unittest.TestCase):
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as ctx:
                 list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/redir", None))
+            self.assertIn("بروتوكول غير مدعوم", str(ctx.exception))
         finally:
             server.shutdown()
             server.server_close()

@@ -461,7 +461,11 @@ class OpenAICompatClient:
             clean_msg = extract_clean_api_error(err_body) or f"HTTP {e.code}"
 
             if e.code in (400, 422) and effort and (
-                "reasoning" in low_body or "thinking" in low_body or "unknown" in low_body or "unrecognized" in low_body
+                "reasoning" in low_body
+                or "thinking" in low_body
+                or "unknown" in low_body
+                or "unrecognized" in low_body
+                or "unsupported" in low_body
             ):
                 if model not in self._no_reasoning_effort:
                     self._no_reasoning_effort.add(model)
@@ -1160,10 +1164,23 @@ def is_http_url(path: str) -> bool:
     return bool(re.match(r"^https?://", (path or "").strip(), flags=re.IGNORECASE))
 
 
+class _StrictHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Rejects redirects to non-HTTP(S) schemes before urllib follows them."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        if not is_http_url(newurl):
+            raise urllib.error.URLError(f"Blocked redirect to unsupported scheme: {newurl.split(':', 1)[0]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
     """Downloads a remote HTTP/HTTPS subtitle file safely using only stdlib urllib."""
     clean_url = url.strip()
     ssl_ctx = build_ssl_context() if clean_url.lower().startswith("https://") else None
+    handlers: List[Any] = [_StrictHTTPRedirectHandler()]
+    if ssl_ctx is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
+    opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(
         clean_url,
         headers={
@@ -1172,8 +1189,12 @@ def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
         },
     )
     try:
-        resp = urllib.request.urlopen(req, timeout=HTTP_SUB_TIMEOUT_SECS, context=ssl_ctx)
+        resp = opener.open(req, timeout=HTTP_SUB_TIMEOUT_SECS)
     except urllib.error.HTTPError as err:
+        err.close()
+        reason_low = str(getattr(err, "reason", "") or "").lower()
+        if err.code in (301, 302, 303, 307, 308) and ("not allowed" in reason_low or "redirect" in reason_low):
+            raise RuntimeError("أُعيد توجيه رابط الترجمة إلى بروتوكول غير مدعوم.") from err
         raise RuntimeError(f"فشل تحميل الترجمة من الرابط (HTTP {err.code})") from err
     except ssl.SSLError as err:
         raise RuntimeError(f"خطأ شهادة SSL أثناء تحميل الترجمة: {err}") from err
@@ -1779,21 +1800,41 @@ def read_api_key_from_conf(conf_path_str: str) -> str:
     return ""
 
 
+def consume_key_file(key_file_str: str) -> str:
+    """Reads an ephemeral API key file once and deletes it immediately."""
+    if not key_file_str:
+        return ""
+    kf = Path(key_file_str)
+    if not kf.is_file():
+        return ""
+    try:
+        return kf.read_text(encoding="utf-8-sig", errors="replace").strip().strip('"').strip("'")
+    except OSError:
+        return ""
+    finally:
+        try:
+            kf.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def resolve_api_credentials(
     explicit_base_url: str,
     explicit_model: str,
     conf_path: str = "",
+    explicit_key: str = "",
 ) -> Tuple[str, str, str]:
-    """Resolves `(api_key, base_url, model)` from config file, environment variables, and provider profiles."""
-    key = read_api_key_from_conf(conf_path)
+    """Resolves `(api_key, base_url, model)` from ephemeral key, config file, environment variables, and provider profiles."""
+    key = (explicit_key or "").strip().strip('"').strip("'") or read_api_key_from_conf(conf_path)
     matched_env_name = ""
 
     if not key:
+        # Must match `env_order` in main.lua so Lua and Python always pick the same provider
         env_candidates = (
             "LLM_SUBTRANS_API_KEY",
-            "OPENAI_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
+            "OPENAI_API_KEY",
             "OPENROUTER_API_KEY",
             "DEEPSEEK_API_KEY",
             "GROQ_API_KEY",
@@ -1860,10 +1901,17 @@ class CLIConfig:
     force_restart: bool
     debug_log: str = ""
     conf_path: str = ""
+    key_file: str = ""
     polish_arabic: str = "yes"
+    resolved_key_override: str = ""
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
-        key, base_url, model = resolve_api_credentials(self.base_url, self.model, self.conf_path)
+        key, base_url, model = resolve_api_credentials(
+            self.base_url,
+            self.model,
+            self.conf_path,
+            explicit_key=self.resolved_key_override,
+        )
         return OpenAICompatClient(api_key=key, base_url=base_url), model
 
     @property
@@ -1907,6 +1955,7 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial .srt and translate from cue 1")
     parser.add_argument("--debug-log", default="", help="Optional path to sanitized diagnostic log file")
     parser.add_argument("--conf-path", default="", help="Optional path to llm_subtrans.conf to read api_key without leaking into process env")
+    parser.add_argument("--key-file", default="", help="Optional ephemeral file holding api_key (read and immediately deleted)")
     parser.add_argument("--polish-arabic", choices=["yes", "no"], default="yes", help="Apply conservative Arabic punctuation/dash polish")
     return CLIConfig(**vars(parser.parse_args()))
 
@@ -2136,14 +2185,21 @@ def main() -> None:
     configure_utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="[mpv-live-subtrans] %(levelname)s: %(message)s")
     cfg = parse_cli_config()
-    redactor = attach_debug_file_logger(cfg.debug_log)
+    if cfg.key_file:
+        cfg.resolved_key_override = consume_key_file(cfg.key_file)
+    redactor = attach_debug_file_logger(cfg.debug_log, explicit_secret=cfg.resolved_key_override)
 
     ipc_path = Path(cfg.ipc_path)
     ipc_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         if redactor is not None:
             try:
-                key, _, _ = resolve_api_credentials(cfg.base_url, cfg.model, cfg.conf_path)
+                key, _, _ = resolve_api_credentials(
+                    cfg.base_url,
+                    cfg.model,
+                    cfg.conf_path,
+                    explicit_key=cfg.resolved_key_override,
+                )
                 redactor.explicit_secret = key
             except Exception:
                 pass

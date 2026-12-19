@@ -863,6 +863,25 @@ local function cleanup_ipc_files(ipc_path)
     os.remove(ipc_path)
     os.remove(ipc_path .. ".tmp")
     os.remove(ipc_path .. ".cancel")
+    os.remove(ipc_path .. ".key")
+end
+
+local function read_conf_api_key(conf_path)
+    if not conf_path or conf_path == "" then return "" end
+    local f = io.open(conf_path, "rb")
+    if not f then return "" end
+    local content = f:read("*a") or ""
+    f:close()
+    for line in content:gmatch("[^\r\n]+") do
+        local trimmed = trim(line)
+        if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
+            local k, v = trimmed:match("^([^=]+)=(.*)$")
+            if k and trim(k):lower() == "api_key" then
+                return clean_secret(v)
+            end
+        end
+    end
+    return ""
 end
 
 -- ---------------------------------------------------------------------------
@@ -1145,9 +1164,29 @@ local function llm_subtrans_translate(opts_override)
         end
     end
     local conf_path = mp.command_native({ "expand-path", "~~/script-opts/" .. CONF_NAME .. ".conf" })
-    if conf_path and file_exists(conf_path) then
+    local conf_has_file = conf_path and file_exists(conf_path)
+    if conf_has_file then
         tail_args[#tail_args + 1] = "--conf-path"
         tail_args[#tail_args + 1] = conf_path
+    end
+    -- Support `--script-opts=llm_subtrans-api_key=...` safely without leaking into `args` or `env`
+    local opt_key = clean_secret(options.api_key)
+    if opt_key ~= "" then
+        local conf_key = conf_has_file and read_conf_api_key(conf_path) or ""
+        if opt_key ~= conf_key then
+            local key_file_path = ipc_path .. ".key"
+            local cache_dir = mp.command_native({ "expand-path", options.output_dir })
+            if cache_dir and cache_dir ~= "" then
+                ensure_directory(cache_dir)
+            end
+            local kf = io.open(key_file_path, "wb")
+            if kf then
+                kf:write(opt_key)
+                kf:close()
+                tail_args[#tail_args + 1] = "--key-file"
+                tail_args[#tail_args + 1] = key_file_path
+            end
+        end
     end
     for _, v in ipairs(tail_args) do
         table.insert(py_args, v)
