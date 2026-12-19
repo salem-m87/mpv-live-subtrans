@@ -872,6 +872,10 @@ local function read_conf_api_key(conf_path)
     if not f then return "" end
     local content = f:read("*a") or ""
     f:close()
+    -- Strip UTF-8 BOM if present so key comparison matches Python's utf-8-sig
+    if content:sub(1, 3) == "\239\187\191" then
+        content = content:sub(4)
+    end
     for line in content:gmatch("[^\r\n]+") do
         local trimmed = trim(line)
         if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
@@ -1183,6 +1187,17 @@ local function llm_subtrans_translate(opts_override)
             if kf then
                 kf:write(opt_key)
                 kf:close()
+                if not IS_WINDOWS then
+                    pcall(function()
+                        mp.command_native({
+                            name = "subprocess",
+                            args = { "chmod", "600", key_file_path },
+                            playback_only = false,
+                            capture_stdout = false,
+                            capture_stderr = false,
+                        })
+                    end)
+                end
                 tail_args[#tail_args + 1] = "--key-file"
                 tail_args[#tail_args + 1] = key_file_path
             end

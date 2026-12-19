@@ -2,6 +2,18 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v1.0.6] - 2026-12-20
+
+### Security
+- **Redacted IPC `panic` messages:** `subtrans.py` now resolves the active API key regardless of `debug_log` and passes fatal exception messages through `redact_secrets()` before writing `{"panic": ...}` to the IPC file.
+- **POSIX permissions for `--key-file`:** `main.lua` now runs best-effort `chmod 600` on ephemeral `--key-file` files on non-Windows platforms.
+
+### Fixed
+- **MIT `LICENSE` bundled in release archive:** Release `.zip` packages now include `scripts/llm-subtrans/LICENSE` to satisfy MIT license distribution requirements without cluttering the root of `portable_config/`.
+- **UTF-8 BOM handling in Lua `read_conf_api_key`:** Strips a leading UTF-8 BOM before reading `api_key` so key comparisons match Python's `utf-8-sig` behavior.
+- **Unified `VERSION` & `User-Agent`:** Replaced hardcoded `mpv-live-subtrans/1.0` headers in `subtrans.py` with a single `VERSION = "1.0.6"` / `USER_AGENT` constant.
+- Added a unit test covering IPC `panic` secret redaction and `USER_AGENT` version consistency (`20` → `21` passing tests).
+
 ## [v1.0.5] - 2026-12-20
 
 ### Fixed

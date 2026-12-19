@@ -637,6 +637,56 @@ class V104FeatureTests(unittest.TestCase):
         self.assertEqual(subtrans.polish_arabic_lines(["انتظر.."]), ["انتظر.."])
         self.assertEqual(subtrans.polish_arabic_lines(["--- مرحباً"]), ["--- مرحباً"])
 
+    def test_version_user_agent_and_ipc_panic_redaction(self) -> None:
+        self.assertEqual(subtrans.USER_AGENT, f"mpv-live-subtrans/{subtrans.VERSION}")
+        secret = "TEST-SECRET-TOKEN-99887766"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ipc_path = tmp_path / "ipc.json"
+            key_file = tmp_path / "key.tmp"
+            key_file.write_text(secret, encoding="utf-8")
+            cfg = subtrans.CLIConfig(
+                model="test-model",
+                fallback_models="",
+                base_url="http://127.0.0.1:9999/v1",
+                ffmpeg_bin="",
+                video_url="dummy.mkv",
+                sub_track_id=1,
+                ff_index=-1,
+                subtitle_url="",
+                dest_lang="ar",
+                batch_size=10,
+                first_batch_size=5,
+                output_path=str(tmp_path / "out.ar.srt"),
+                ipc_path=str(ipc_path),
+                extra_prompt="",
+                strip_sdh="yes",
+                force_restart=False,
+                debug_log="",
+                conf_path="",
+                key_file=str(key_file),
+                polish_arabic="yes",
+            )
+            orig_parse = subtrans.parse_cli_config
+            orig_run = subtrans.run_pipeline
+            subtrans.parse_cli_config = lambda: cfg
+            subtrans.run_pipeline = lambda *_a, **_kw: (_ for _ in ()).throw(
+                RuntimeError(f"provider failed with token {secret}")
+            )
+            try:
+                with self.assertRaises(RuntimeError):
+                    subtrans.main()
+            finally:
+                subtrans.parse_cli_config = orig_parse
+                subtrans.run_pipeline = orig_run
+
+            self.assertFalse(key_file.exists())
+            self.assertTrue(ipc_path.exists())
+            data = json.loads(ipc_path.read_text(encoding="utf-8"))
+            self.assertIn("panic", data)
+            self.assertNotIn(secret, data["panic"])
+            self.assertIn("[REDACTED]", data["panic"])
+
 
 if __name__ == "__main__":
     unittest.main()

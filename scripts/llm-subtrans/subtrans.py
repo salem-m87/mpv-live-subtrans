@@ -44,6 +44,9 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Tuple
 
+VERSION = "1.0.6"
+USER_AGENT = f"mpv-live-subtrans/{VERSION}"
+
 
 SYSTEM_PROMPT_TEMPLATE = """\
 You are an elite cinematic subtitle translator rendering spoken dialogue into {dest_lang}.
@@ -437,7 +440,7 @@ class OpenAICompatClient:
         headers = {
             "Content-Type": "application/json; charset=utf-8",
             "Accept": "text/event-stream",
-            "User-Agent": "mpv-live-subtrans/1.0",
+            "User-Agent": USER_AGENT,
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -1184,7 +1187,7 @@ def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
     req = urllib.request.Request(
         clean_url,
         headers={
-            "User-Agent": "mpv-live-subtrans/1.0",
+            "User-Agent": USER_AGENT,
             "Accept": "text/plain,text/vtt,application/x-subrip,text/x-ssa,*/*;q=0.5",
         },
     )
@@ -2191,25 +2194,29 @@ def main() -> None:
 
     ipc_path = Path(cfg.ipc_path)
     ipc_path.parent.mkdir(parents=True, exist_ok=True)
+    explicit_secret = cfg.resolved_key_override
     try:
-        if redactor is not None:
-            try:
-                key, _, _ = resolve_api_credentials(
-                    cfg.base_url,
-                    cfg.model,
-                    cfg.conf_path,
-                    explicit_key=cfg.resolved_key_override,
-                )
-                redactor.explicit_secret = key
-            except Exception:
-                pass
+        try:
+            key, _, _ = resolve_api_credentials(
+                cfg.base_url,
+                cfg.model,
+                cfg.conf_path,
+                explicit_key=cfg.resolved_key_override,
+            )
+            if key:
+                explicit_secret = key
+            if redactor is not None:
+                redactor.explicit_secret = explicit_secret
+        except Exception:
+            pass
         run_pipeline(cfg, ipc_path)
     except CancelledError:
         logging.info("Translation cancelled cleanly.")
         sys.exit(0)
     except Exception as err:
-        logging.exception("Fatal translation error: %s", redact_secrets(str(err), redactor.explicit_secret if redactor else ""))
-        write_ipc_atomic(ipc_path, {"panic": f"{err}"})
+        safe_err = redact_secrets(str(err), explicit_secret)
+        logging.exception("Fatal translation error: %s", safe_err)
+        write_ipc_atomic(ipc_path, {"panic": safe_err})
         raise
 
 
