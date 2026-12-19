@@ -463,5 +463,164 @@ class StreamingPipelineAndResumeTests(unittest.TestCase):
         self.assertEqual([c.seq for c in rem], [2, 3])
 
 
+class V104FeatureTests(unittest.TestCase):
+    def test_system_prompt_dynamic_language_and_arabic_punctuation(self) -> None:
+        ar_prompt = subtrans.build_system_prompt("Natural Cinematic Modern Standard Arabic", "")
+        self.assertIn("escaped internal quotes", ar_prompt)
+        self.assertIn("≤ 42 chars", ar_prompt)
+        self.assertIn("؟", ar_prompt)
+        self.assertIn("،", ar_prompt)
+        self.assertNotIn("Modern Standard Arabic", subtrans.SYSTEM_PROMPT_TEMPLATE)
+
+        es_prompt = subtrans.build_system_prompt("Spanish", "")
+        self.assertIn("Spanish", es_prompt)
+        self.assertNotIn("؟", es_prompt)
+        self.assertNotIn("[يتنهد]", es_prompt)
+
+    def test_context_window_uses_twelve_cues(self) -> None:
+        self.assertEqual(subtrans.CONTEXT_WINDOW, 12)
+        history = [
+            (
+                subtrans.DialogueCue(i, "00:00:01,000 --> 00:00:02,000", [f"src {i}"]),
+                subtrans.DialogueCue(i, "00:00:01,000 --> 00:00:02,000", [f"dst {i}"]),
+            )
+            for i in range(1, 20)
+        ]
+        ctx = subtrans.build_context_section(history)
+        self.assertNotIn("[7]", ctx)
+        self.assertIn("[8]", ctx)
+        self.assertIn("[19]", ctx)
+
+    def test_ass_vector_drawing_filtered_in_both_parsers_and_raw_mode(self) -> None:
+        ass = (
+            "[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello there, Captain.\n"
+            "Dialogue: 1,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\\pos(10,10)\\p1}m 0 0 l 100 0 100 100 0 100{\\p0}\n"
+            "Dialogue: 0,0:00:04.00,0:00:06.00,Sign,,0,0,0,,{\\an8}Tokyo Station\n"
+        )
+        built_in = list(subtrans.parse_ass_ssa_fallback(ass))
+        self.assertEqual(len(built_in), 2)
+        self.assertEqual(built_in[0].text_lines, ["Hello there, Captain."])
+        self.assertEqual(built_in[1].text_lines, ["{\\an8}Tokyo Station"])
+
+        # ffmpeg-converted SRT loses {\p1} and leaves `{\an8}m 0 0 l 100 0 100 100 0 100`
+        ff_srt = (
+            "1\n00:00:01,000 --> 00:00:03,000\n<font size=\"20\">{\\an8}m 0 0 l 100 0 100 100 0 100</font>\n\n"
+            "2\n00:00:04,000 --> 00:00:06,000\n<font size=\"20\">Tokyo Station</font>\n"
+        )
+        filtered = list(
+            subtrans.filter_pure_dialogue_stream(subtrans.read_srt_vtt_stream(io.StringIO(ff_srt)), strip_sdh=False)
+        )
+        self.assertEqual(len(filtered), 1)
+        self.assertIn("Tokyo Station", filtered[0].text_lines[0])
+
+    def test_polish_arabic_conservative_rules(self) -> None:
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["كيف حالك? حسنا, سآتي."]),
+            ["كيف حالك؟ حسنا، سآتي"],
+        )
+        # Ellipsis, decimals, HTML tags, and URLs remain untouched
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["<i>انتظر يا صديقي...</i>"]),
+            ["<i>انتظر يا صديقي...</i>"],
+        )
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["<i>انتهى الأمر.</i>"]),
+            ["<i>انتهى الأمر</i>"],
+        )
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["النسبة 3.5 والموقع https://example.com?a=1,2"]),
+            ["النسبة 3.5 والموقع https://example.com?a=1,2"],
+        )
+        # Two-speaker dash normalization
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["-أهلاً.", "<i>-مرحباً.</i>"]),
+            ["- أهلاً.", "<i>- مرحباً</i>"],
+        )
+
+    def test_http_external_subtitle_extensionless_and_guards(self) -> None:
+        class MockSubHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/sub/12345":
+                    payload = "1\n00:00:01,000 --> 00:00:03,000\nHello from HTTP!\n".encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/sub/anime":
+                    payload = (
+                        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+                        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                        "Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Anime line\n"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/sub/html":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<!DOCTYPE html><html><body>Error</body></html>")
+                elif self.path == "/sub/huge":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(subtrans.MAX_HTTP_SUB_BYTES + 10))
+                    self.end_headers()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockSubHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            srt_cues = list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/sub/12345", None))
+            self.assertEqual(len(srt_cues), 1)
+            self.assertEqual(srt_cues[0].text_lines, ["Hello from HTTP!"])
+
+            ass_cues = list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/sub/anime", None))
+            self.assertEqual(len(ass_cues), 1)
+            self.assertEqual(ass_cues[0].text_lines, ["Anime line"])
+
+            with self.assertRaises(RuntimeError):
+                list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/sub/html", None))
+
+            with self.assertRaises(RuntimeError):
+                list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/sub/huge", None))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_http_external_subtitle_blocks_non_http_redirect(self) -> None:
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", "file:///etc/passwd")
+                self.end_headers()
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(RuntimeError):
+                list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/redir", None))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_polish_arabic_does_not_touch_non_arabic_or_double_dots(self) -> None:
+        self.assertEqual(subtrans.polish_arabic_lines(["Wait, what? Really."]), ["Wait, what? Really."])
+        self.assertEqual(subtrans.polish_arabic_lines(["انتظر.."]), ["انتظر.."])
+        self.assertEqual(subtrans.polish_arabic_lines(["--- مرحباً"]), ["--- مرحباً"])
+
+
 if __name__ == "__main__":
     unittest.main()

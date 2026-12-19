@@ -36,6 +36,7 @@ local options = {
     output_dir = "~~/cache/llm_subtrans_subtitles",
     save_next_to_video = true,
     strip_sdh = true,
+    polish_arabic = true,
     extra_prompt = "",
     skip_env_check = false,
     debug_log = false,
@@ -76,6 +77,17 @@ local SUPPORTED_EXT_SUBS = {
     sub = true,
     smi = true,
     ttml = true,
+}
+
+local SUPPORTED_HTTP_SUB_CODECS = {
+    subrip = true,
+    srt = true,
+    webvtt = true,
+    vtt = true,
+    ass = true,
+    ssa = true,
+    mov_text = true,
+    text = true,
 }
 
 local ASS_COLOR_RED = "{\\c&H8899FF&}"
@@ -1054,14 +1066,23 @@ local function llm_subtrans_translate(opts_override)
     if sub_track.external then
         ext_sub_url = resolve_local_path(sub_track["external-filename"] or "")
         if is_url(ext_sub_url) then
-            return finish_run("ملفات الترجمة الخارجية عبر البث الشبكي غير مدعومة مباشرة — حمّل ملف الترجمة محلياً")
-        end
-        local ext = (ext_sub_url:match("%.([^%.\\/]+)$") or ""):lower()
-        if not SUPPORTED_EXT_SUBS[ext] then
-            return finish_run("صيغة ملف الترجمة الخارجي غير مدعومة: ." .. tostring(ext))
+            if not ext_sub_url:lower():match("^https?://") then
+                return finish_run("بروتوكول الترجمة الخارجية غير مدعوم — يُدعم الملف المحلي أو روابط HTTP/HTTPS فقط")
+            end
+            local codec = (sub_track.codec or ""):lower()
+            local url_path = ext_sub_url:match("^[^?#]+") or ext_sub_url
+            local ext = (url_path:match("%.([^%.\\/]+)$") or ""):lower()
+            if codec ~= "" and not SUPPORTED_HTTP_SUB_CODECS[codec] and not SUPPORTED_EXT_SUBS[ext] then
+                return finish_run("صيغة الترجمة الشبكية غير مدعومة: " .. codec)
+            end
+        else
+            local ext = (ext_sub_url:match("%.([^%.\\/]+)$") or ""):lower()
+            if not SUPPORTED_EXT_SUBS[ext] then
+                return finish_run("صيغة ملف الترجمة الخارجي غير مدعومة: ." .. tostring(ext))
+            end
         end
     elseif video_url:match("^edl://") or video_url:match("^memory://") then
-        return finish_run("بث edl/yt-dlp الداخلي لا يدعم استخراج مسار مدمج عبر ffmpeg — استخدم ملف فيديو محلي أو ملف .srt خارجي")
+        return finish_run("بث edl/yt-dlp الداخلي لا يدعم استخراج مسار مدمج عبر ffmpeg — استخدم ملف فيديو محلي أو ملف ترجمة خارجي")
     end
 
     local script_dir = mp.get_script_directory()
@@ -1111,6 +1132,7 @@ local function llm_subtrans_translate(opts_override)
         "--output-path", srt_path,
         "--ipc-path", ipc_path,
         "--strip-sdh", options.strip_sdh and "yes" or "no",
+        "--polish-arabic", options.polish_arabic and "yes" or "no",
     }
     if force_restart then
         tail_args[#tail_args + 1] = "--force-restart"

@@ -51,7 +51,7 @@ Each input cue after `<<<DIALOGUE_NDJSON>>>` is a single JSON Line (NDJSON):
 {{"i": <int>, "src": "<source dialogue text>"}}
 
 Respond ONLY with valid JSON Lines (NDJSON), one single-line JSON object per input cue, \
-with NO markdown code fences (no ```) and NO extra commentary:
+with NO markdown code fences (no ```), NO extra commentary, and properly escaped internal quotes (\\"):
 {{"i": <int>, "t": "<translated dialogue text>"}}
 
 STRICT SYNCHRONIZATION & PURE-DIALOGUE RULES:
@@ -62,8 +62,9 @@ to understand the full grammar and meaning, then place ONLY each cue's correspon
 inside its own `"i"` so audio timing stays 100% synchronized.
 3. SPOKEN DIALOGUE ONLY: Translate ONLY spoken dialogue. NEVER add or emit stage directions, sound effects, \
 tone notes, or bracketed annotations{sdh_examples}.
-4. NATURAL CINEMATIC PHRASING: Produce idiomatic, fluent, human-grade screen dialogue. \
-Avoid literal word-for-word calques or unnatural morphology.{arabic_style_note}
+4. NATURAL & CONCISE DIALOGUE: Produce fluent, idiomatic, concise screen dialogue (aim for ≤ 42 chars per line) \
+matching the scene's emotional register. Avoid literal calques and stiff/archaic phrasing. \
+Transliterate personal names and recurring terms consistently in the target script (never translate personal names).{arabic_style_note}
 5. INLINE FORMATTING: Preserve `<i>...</i>` tags when present, use `- ` dashes ONLY when two speakers \
 talk within the same cue, and encode internal line breaks in `"t"` as `\\n` (at most 2 lines per cue).
 6. Everything above `<<<DIALOGUE_NDJSON>>>` is reference context ONLY — NEVER output context lines.
@@ -125,13 +126,23 @@ PROVIDER_PROFILES: Tuple[ProviderProfile, ...] = (
     ),
 )
 
+CONTEXT_WINDOW = 12
+MAX_HTTP_SUB_BYTES = 5 * 1024 * 1024  # 5 MB safety limit for remote subtitle files
+HTTP_SUB_TIMEOUT_SECS = 20
+
 RLM = "\u200f"
 RTL_CHAR_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+ARABIC_END_CHAR_CLASS = r"\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF"
 POS_TAG_RE = re.compile(r"\{\\an[1-9]\}")
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
+ASS_DRAWING_TAG_RE = re.compile(r"\{\\[^}]*\\p[1-9]\d*[^}]*\}", re.IGNORECASE)
+ASS_VECTOR_BODY_RE = re.compile(
+    r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
+)
 FONT_TAG_RE = re.compile(r"</?font[^>]*>", re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
+TAG_SPLIT_RE = re.compile(r"(</?[a-zA-Z][^>]*>|\{\\[^}]*\})")
 CODE_FENCE_RE = re.compile(r"^\s*```.*$")
 
 SDH_SQUARE_RE = re.compile(r"\[[^\]]*\]", re.DOTALL)
@@ -576,6 +587,61 @@ class OpenAICompatClient:
 # Dialogue Cue Model, Pure-Dialogue SDH Filter & RTL Formatting
 # ---------------------------------------------------------------------------
 
+def is_ass_vector_drawing(lines: List[str]) -> bool:
+    """Detects ASS/SSA vector drawing cues both before (`\\p1`) and after ffmpeg conversion."""
+    joined = " ".join(lines)
+    if ASS_DRAWING_TAG_RE.search(joined):
+        return True
+    stripped = HTML_TAG_RE.sub("", ASS_TAG_RE.sub("", FONT_TAG_RE.sub("", joined))).strip()
+    if stripped and ASS_VECTOR_BODY_RE.match(stripped):
+        return True
+    return False
+
+
+def polish_arabic_lines(lines: List[str]) -> List[str]:
+    """
+    Conservative Arabic readability polish (never modifies HTML/ASS tags, URLs, decimals, or ellipses):
+      - Converts `?`, `,`, `;` to `؟`, `،`, `؛` only when adjacent to Arabic characters.
+      - Removes a lone trailing period `.` at the end of a cue line (keeps `..` / `...` / decimals).
+      - Normalizes dialogue dash spacing (`- text`).
+    """
+    if not lines:
+        return lines
+    full_plain = " ".join(lines)
+    if not ARABIC_CHAR_RE.search(full_plain):
+        return lines
+
+    polished: List[str] = []
+    last_idx = len(lines) - 1
+    for line_idx, raw_ln in enumerate(lines):
+        parts = TAG_SPLIT_RE.split(raw_ln)
+        for i in range(0, len(parts), 2):
+            seg = parts[i]
+            if not seg or "://" in seg:
+                continue
+            seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}])\?", "؟", seg)
+            seg = re.sub(rf"\?(?=\s*[{ARABIC_END_CHAR_CLASS}])", "؟", seg)
+            seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}]),", "،", seg)
+            seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}]);", "؛", seg)
+            seg = re.sub(r"^(\s*)[–—-](?![-–—])\s*", r"\1- ", seg) if len(lines) > 1 or re.match(r"^\s*[-–—](?![-–—])\s+\S", seg) else seg
+            parts[i] = seg
+
+        # Normalize leading dash right after an opening tag such as `<i>-text`
+        rejoined = "".join(parts)
+        if len(lines) > 1:
+            rejoined = re.sub(r"^(\s*(?:<i>\s*)?)[–—-](?![-–—])\s*", r"\1- ", rejoined)
+
+        # Strip lone trailing period `.` only on the final line of the cue (never `..` / `...` / decimals)
+        if line_idx == last_idx:
+            rejoined = re.sub(
+                rf"(?<=[{ARABIC_END_CHAR_CLASS}»\"'\)])\.(?=(?:\s*</[a-zA-Z]+>)*\s*$)",
+                "",
+                rejoined,
+            )
+        polished.append(rejoined)
+    return polished
+
+
 def strip_inline_sdh_artifacts(lines: List[str]) -> List[str]:
     cleaned: List[str] = []
     joined = SDH_SQUARE_RE.sub("", "\n".join(lines))
@@ -663,14 +729,23 @@ class DialogueCue:
     def to_ndjson(self) -> str:
         return json.dumps({"i": self.seq, "src": "\n".join(self.text_lines)}, ensure_ascii=False)
 
-    def to_srt_block(self, apply_rtl: bool = True, strip_sdh: bool = True) -> str:
+    def to_srt_block(
+        self,
+        apply_rtl: bool = True,
+        strip_sdh: bool = True,
+        polish_arabic: bool = False,
+    ) -> str:
         base_lines = strip_inline_sdh_artifacts(self.text_lines) if strip_sdh else list(self.text_lines)
         balanced = balance_unclosed_italic_tags(base_lines)
+        if polish_arabic:
+            balanced = polish_arabic_lines(balanced)
         rendered = format_rtl_aware_lines(balanced, self.pos_tag, strip_sdh=False) if apply_rtl else balanced
         return f"{self.seq}\n{self.time_line}\n" + "\n".join(rendered)
 
     @property
     def has_translatable_letters(self) -> bool:
+        if is_ass_vector_drawing(self.text_lines):
+            return False
         plain = HTML_TAG_RE.sub("", ASS_TAG_RE.sub("", FONT_TAG_RE.sub("", " ".join(self.text_lines))))
         return any(ch.isalpha() for ch in plain)
 
@@ -714,6 +789,8 @@ def clean_cue_pure_dialogue(cue: DialogueCue) -> Optional[DialogueCue]:
     `♪ music ♪`, `SPEAKER:`) while retaining pure spoken dialogue and its exact timestamp.
     """
     found_pos = cue.pos_tag
+    if is_ass_vector_drawing(cue.text_lines):
+        return None
     raw_joined = "\n".join(cue.text_lines)
     if not found_pos:
         m = POS_TAG_RE.search(raw_joined)
@@ -767,7 +844,21 @@ def filter_pure_dialogue_stream(
     strip_sdh: bool = True,
 ) -> Iterator[DialogueCue]:
     if not strip_sdh:
-        yield from cues
+        kept_raw = 0
+        dropped_draw = 0
+        for cue in cues:
+            if is_ass_vector_drawing(cue.text_lines):
+                dropped_draw += 1
+                continue
+            kept_raw += 1
+            yield DialogueCue(
+                seq=kept_raw,
+                time_line=cue.time_line,
+                text_lines=cue.text_lines,
+                pos_tag=cue.pos_tag,
+            )
+        if dropped_draw:
+            logging.info("Dropped %d ASS vector drawing cue(s).", dropped_draw)
         return
 
     kept = 0
@@ -963,13 +1054,15 @@ def parse_ass_ssa_fallback(text: str) -> Iterator[DialogueCue]:
             continue
 
         raw_txt = parts[t_idx]
+        if ASS_DRAWING_TAG_RE.search(raw_txt):
+            continue
         pos_m = POS_TAG_RE.search(raw_txt)
         pos_tag = pos_m.group(0) if pos_m else ""
         raw_txt = re.sub(r"\{\\i1\}", "<i>", raw_txt)
         raw_txt = re.sub(r"\{\\i0\}", "</i>", raw_txt)
         raw_txt = raw_txt.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
         text_lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
-        if text_lines:
+        if text_lines and not is_ass_vector_drawing(text_lines):
             cues.append((start_parsed[0], f"{start_parsed[1]} --> {end_parsed[1]}", text_lines, pos_tag))
 
     cues.sort(key=lambda item: item[0])
@@ -1063,7 +1156,79 @@ def extract_embedded_subtitle(
     yield from stream_ffmpeg_srt(cmd_args)
 
 
+def is_http_url(path: str) -> bool:
+    return bool(re.match(r"^https?://", (path or "").strip(), flags=re.IGNORECASE))
+
+
+def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
+    """Downloads a remote HTTP/HTTPS subtitle file safely using only stdlib urllib."""
+    clean_url = url.strip()
+    ssl_ctx = build_ssl_context() if clean_url.lower().startswith("https://") else None
+    req = urllib.request.Request(
+        clean_url,
+        headers={
+            "User-Agent": "mpv-live-subtrans/1.0",
+            "Accept": "text/plain,text/vtt,application/x-subrip,text/x-ssa,*/*;q=0.5",
+        },
+    )
+    try:
+        resp = urllib.request.urlopen(req, timeout=HTTP_SUB_TIMEOUT_SECS, context=ssl_ctx)
+    except urllib.error.HTTPError as err:
+        raise RuntimeError(f"فشل تحميل الترجمة من الرابط (HTTP {err.code})") from err
+    except ssl.SSLError as err:
+        raise RuntimeError(f"خطأ شهادة SSL أثناء تحميل الترجمة: {err}") from err
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as err:
+        raise RuntimeError(f"تعذّر تحميل ملف الترجمة من الرابط: {err}") from err
+
+    with resp:
+        final_url = resp.geturl() or clean_url
+        if not is_http_url(final_url):
+            raise RuntimeError("أُعيد توجيه رابط الترجمة إلى بروتوكول غير مدعوم.")
+
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        content_len_hdr = resp.headers.get("Content-Length")
+        if content_len_hdr:
+            try:
+                if int(content_len_hdr) > MAX_HTTP_SUB_BYTES:
+                    raise RuntimeError("حجم ملف الترجمة عبر الرابط يتجاوز الحد المسموح (5 MB).")
+            except ValueError:
+                pass
+
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_HTTP_SUB_BYTES:
+                raise RuntimeError("حجم ملف الترجمة عبر الرابط يتجاوز الحد المسموح (5 MB).")
+            chunks.append(chunk)
+
+    raw = b"".join(chunks)
+    if not raw.strip():
+        raise RuntimeError("ملف الترجمة المُحمّل من الرابط فارغ.")
+
+    head_probe = raw[:512].decode("utf-8", errors="ignore").lstrip("\ufeff").lstrip().lower()
+    if "text/html" in content_type or head_probe.startswith(("<!doctype html", "<html", "<head")):
+        raise RuntimeError("الرابط أعاد صفحة HTML وليس ملف ترجمة نصي.")
+    return raw, final_url
+
+
 def read_external_subtitle(path: str, ffmpeg_bin: Optional[str]) -> Iterator[DialogueCue]:
+    if is_http_url(path):
+        raw, final_url = fetch_http_subtitle(path)
+        text = decode_subtitle_bytes(raw)
+        url_ext = Path(urllib.parse.urlsplit(final_url).path).suffix.lower()
+        head_low = text[:1024].lstrip("\ufeff").lstrip().lower()
+        if url_ext in (".ass", ".ssa") or head_low.startswith("[script info]") or "\n[events]" in head_low:
+            yield from parse_ass_ssa_fallback(text)
+            return
+        if "-->" not in text:
+            raise RuntimeError("محتوى الرابط لا يبدو بصيغة ترجمة مدعومة (SRT/VTT/ASS).")
+        yield from read_srt_vtt_stream(StringIO(text))
+        return
+
     ext = Path(path).suffix.lower()
     if ext in (".srt", ".vtt"):
         text = decode_subtitle_bytes(Path(path).read_bytes())
@@ -1194,7 +1359,7 @@ def build_context_section(history: List[Tuple[DialogueCue, DialogueCue]]) -> str
     if not history:
         return ""
     rows: List[str] = ["\nRecent translated cues (reference context ONLY — NEVER output these):"]
-    for src, dst in history[-5:]:
+    for src, dst in history[-CONTEXT_WINDOW:]:
         src_txt = " / ".join(src.text_lines)
         dst_txt = " / ".join(dst.text_lines).replace(RLM, "")
         rows.append(f"  [{src.seq}] {src_txt} => {dst_txt}")
@@ -1446,7 +1611,9 @@ def build_system_prompt(dest_lang: str, extra_prompt: str) -> str:
         sdh_examples = " such as `[يتنهد]`, `(يهمس)`, `[يصرخ]`, or speaker labels `[ديكستر]`"
         arabic_style_note = (
             " Verify speaker and addressee gender (masculine/feminine) and dramatic register from context,"
-            " rendering dialogue in natural, fluent cinematic Arabic."
+            " use Arabic punctuation (`؟`, `،`), write personal names phonetically in Arabic letters"
+            " (never leave Latin names like `Mark` or `Sara` untransliterated — write `مارك`, `سارة`),"
+            " and render dialogue in natural, fluent cinematic Arabic."
         )
     else:
         sdh_examples = " such as `[sighs]`, `(whispers)`, `[shouts]`, or bracketed speaker labels"
@@ -1473,7 +1640,7 @@ def run_translation_batches(
     reporter: Optional[IPCReporter] = None,
     stats: Optional[Dict[str, int]] = None,
 ) -> Iterator[DialogueCue]:
-    history: List[Tuple[DialogueCue, DialogueCue]] = list(initial_history or [])[-8:]
+    history: List[Tuple[DialogueCue, DialogueCue]] = list(initial_history or [])[-CONTEXT_WINDOW:]
     exhausted_models: set[str] = set()
     cooldown_models: Dict[str, float] = {}
     active_model = model_chain[0]
@@ -1549,7 +1716,7 @@ def run_translation_batches(
                 while emitted_ptr in staged:
                     ready = staged.pop(emitted_ptr)
                     history.append((cleaned_window[emitted_ptr], ready))
-                    if len(history) > 8:
+                    if len(history) > CONTEXT_WINDOW:
                         history.pop(0)
                     emitted_ptr += 1
                     yield ready
@@ -1576,7 +1743,7 @@ def run_translation_batches(
                 while emitted_ptr in staged:
                     ready = staged.pop(emitted_ptr)
                     history.append((cleaned_window[emitted_ptr], ready))
-                    if len(history) > 8:
+                    if len(history) > CONTEXT_WINDOW:
                         history.pop(0)
                     emitted_ptr += 1
                     yield ready
@@ -1693,6 +1860,7 @@ class CLIConfig:
     force_restart: bool
     debug_log: str = ""
     conf_path: str = ""
+    polish_arabic: str = "yes"
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
         key, base_url, model = resolve_api_credentials(self.base_url, self.model, self.conf_path)
@@ -1739,6 +1907,7 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial .srt and translate from cue 1")
     parser.add_argument("--debug-log", default="", help="Optional path to sanitized diagnostic log file")
     parser.add_argument("--conf-path", default="", help="Optional path to llm_subtrans.conf to read api_key without leaking into process env")
+    parser.add_argument("--polish-arabic", choices=["yes", "no"], default="yes", help="Apply conservative Arabic punctuation/dash polish")
     return CLIConfig(**vars(parser.parse_args()))
 
 
@@ -1779,7 +1948,7 @@ def match_resumable_prefix(
             )
             valid_prefix.append(normalized_tr)
             history.append((src_cue.cleaned_for_llm(), normalized_tr))
-            if len(history) > 8:
+            if len(history) > CONTEXT_WINDOW:
                 history.pop(0)
         else:
             buffered_unmatched.append(src_cue)
@@ -1800,6 +1969,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
     strip_sdh = cfg.strip_sdh == "yes"
     dest_lang = cfg.resolved_dest_lang
     target_is_arabic = is_arabic_target_lang(dest_lang)
+    polish_arabic = (cfg.polish_arabic == "yes") and target_is_arabic
     system_prompt = build_system_prompt(dest_lang, cfg.extra_prompt)
 
     reporter = IPCReporter(ipc_path)
@@ -1887,7 +2057,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             )
             for cue in resumed_prefix:
                 wrote_any = True
-                fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
+                fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh, polish_arabic=polish_arabic))
                 fh.write("\n\n")
             fh.flush()
             last_resumed = resumed_prefix[-1]
@@ -1915,7 +2085,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
         for cue in stream:
             fh = _ensure_output_open()
             wrote_any = True
-            fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh))
+            fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh, polish_arabic=polish_arabic))
             fh.write("\n\n")
             fh.flush()
 

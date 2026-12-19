@@ -2,6 +2,21 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v1.0.4] - 2026-12-19
+
+### Added
+- **HTTP/HTTPS external subtitle support:** Enabled downloading remote external subtitles directly via stdlib `urllib` (great for Stremio/Jellyfin/Plex streams), detecting format by `tr.codec` or content even when URLs lack a file extension, with 5 MB size cap, 20s timeout, HTML error page rejection, and non-HTTP redirect blocking.
+- **Conservative Arabic readability polish (`polish_arabic=yes`):** Automatically converts `?`, `,`, `;` adjacent to Arabic letters into `؟`, `،`, `؛`, removes lone trailing periods (preserving `..`/`...`/decimals/URLs/HTML tags), and normalizes dialogue dash spacing (`- text`).
+- **ASS vector drawing (`\p1`) filter:** Drops ASS/SSA vector drawing cues both in the built-in parser and after `ffmpeg` conversion (even when `strip_sdh=no`), saving tokens and preventing corrupted prompts.
+- Expanded `tests/test_subtrans.py` from 13 to 20 passing tests.
+
+### Improved
+- **Upgraded System Prompt:** Added explicit quote-escaping (`\"`), concise screen-line target (`≤ 42 chars`), consistent personal-name transliteration into the target script, and target-conditional Arabic punctuation rules (keeping non-Arabic `dest_lang` prompts clean).
+- **Unified `CONTEXT_WINDOW = 12`:** Replaced scattered `5`/`8` context slice limits so recent dialogue context consistently spans 12 cues.
+
+### Fixed
+- **OSD BiDi parentheses & punctuation:** Wrapped all `mp.osd_message` calls in `main.lua` through a shared `osd_ar()` helper with `U+200F (RLM)` marks so parentheses and checkmarks align properly.
+
 ## [v1.0.3] - 2026-12-19
 
 ### Security

@@ -30,9 +30,11 @@ base_url=
 first_batch_size=20
 batch_size=120
 
-# 6. Pure-Dialogue SDH Filter & Output Saving
+# 6. Pure-Dialogue SDH Filter, Arabic Polish & Output Saving
 #    `strip_sdh=yes` removes [sighs], (whispers), SPEAKER:, and ♪ music cues while preserving exact timestamps
+#    `polish_arabic=yes` applies conservative Arabic punctuation (`؟`, `،`), dash spacing, and lone trailing period cleanup
 strip_sdh=yes
+polish_arabic=yes
 save_next_to_video=yes
 output_dir=~~/cache/llm_subtrans_subtitles
 

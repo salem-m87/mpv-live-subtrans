@@ -139,7 +139,8 @@ Ctrl+T script-binding llm_subtrans/open_menu
 | <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من المفتاح)* | رابط الخادم المتوافق مع OpenAI (يدعم <span dir="ltr">`http://localhost:11434/v1`</span> لـ Ollama بدون مفتاح) |
 | <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى لسرعة ظهور أول الأسطر خلال ثوانٍ |
 | <span dir="ltr">`batch_size`</span> | <span dir="ltr">`120`</span> | عدد الأسطر في كل دفعة لاحقة |
-| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` |
+| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` ورسوميات <span dir="ltr">ASS (`\p1`)</span> |
+| <span dir="ltr">`polish_arabic`</span> | <span dir="ltr">`yes`</span> | تنعيم عربي محافظ لعلامات الترقيم (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) والشرطات وإزالة النقطة المفردة في نهاية السطر دون المساس بـ <span dir="ltr">`...`</span> أو الأوسمة |
 | <span dir="ltr">`save_next_to_video`</span> | <span dir="ltr">`yes`</span> | حفظ الترجمة بجانب الفيديو (يتحول لمجلد الكاش تلقائياً إذا كان مجلد الفيديو للقراءة فقط) |
 | <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الحالة |
 | <span dir="ltr">`extra_prompt`</span> | *(فارغ)* | تعليمات إضافية تُلحق ببرومبت النظام |
@@ -173,7 +174,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 - **Pure-Dialogue SDH Filter & Smart Track Scoring:** Automatically prefers clean dialogue tracks over SDH/CC and skips bitmap tracks (Blu-ray PGS/VobSub). Strips `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues while preserving exact original timestamps.
 - **Smart Checkpoint & Resume:** Pause or close `mpv` anytime; pressing `Ctrl+t` later validates already-translated cues by timestamp, restores recent dialogue context, and resumes from the exact next cue.
 - **Session Circuit Breaker & Live Telemetry:** Instantly rotates across fallback models (including `gemini-3-flash-preview`, `gemini-4-helium`, `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite`, and `gemini-4-hydrogen`) on daily quota exhaustion (`PerDay`), `404`, or `503/504` timeouts, and displays live 1-second RPM cooldown countdowns on mpv's OSD (and optional `uosc` button/menu).
-- **Built-in SRT/VTT/ASS Parsers:** External `.srt`, `.vtt`, and `.ass`/`.ssa` subtitles work out of the box even without `ffmpeg` installed (`ffmpeg` is only required for demuxing embedded subtitle tracks from video containers).
+- **Built-in SRT/VTT/ASS & HTTP/HTTPS Parsers:** External `.srt`, `.vtt`, and `.ass`/`.ssa` subtitles (local or `http://`/`https://` streams such as Stremio/Jellyfin/Plex) work out of the box even without `ffmpeg` installed, with automatic ASS vector drawing (`\p1`) filtering (`ffmpeg` is only required for demuxing embedded subtitle tracks from video containers).
 - **Multi-Language & Automatic RTL BiDi Support:** Defaults to natural cinematic Arabic (with automatic `U+200F` Right-to-Left Marks for proper punctuation placement), and adapts cleanly to any `dest_lang` (Spanish, French, Turkish, English, etc.).
 
 ### What You Need
