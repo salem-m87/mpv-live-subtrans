@@ -1,0 +1,74 @@
+name: Release Package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Lua, LuaJIT, mpv & ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.2 luajit mpv ffmpeg
+      - name: Verify tag matches VERSION in Python, Lua & CHANGELOG
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re, sys
+          tag = os.environ["TAG_NAME"]
+          ver = tag.lstrip("v")
+          py_src = pathlib.Path("scripts/llm-subtrans/subtrans.py").read_text(encoding="utf-8")
+          lua_src = pathlib.Path("scripts/llm-subtrans/main.lua").read_text(encoding="utf-8")
+          chg_src = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          assert f'VERSION = "{ver}"' in py_src, f"subtrans.py VERSION mismatch for {tag}"
+          assert f'local VERSION = "{ver}"' in lua_src, f"main.lua VERSION mismatch for {tag}"
+          assert f"## [{tag}]" in chg_src, f"CHANGELOG.md missing section for {tag}"
+          print(f"Verified version parity for {tag}")
+          PY
+      - name: Run full Lua, Python & headless mpv test suites
+        run: |
+          luac5.2 -p scripts/llm-subtrans/main.lua
+          lua5.2 tests/test_main_lua.lua
+          luajit tests/test_main_lua.lua
+          python -m py_compile scripts/llm-subtrans/subtrans.py tests/test_subtrans.py
+          python -m unittest discover -s tests -v
+      - name: Build clean release archive (with MIT LICENSE)
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, zipfile
+          tag = os.environ["TAG_NAME"]
+          dist = pathlib.Path("dist")
+          dist.mkdir(exist_ok=True)
+          zip_path = dist / f"mpv-live-subtrans-{tag}.zip"
+          files = [
+              ("scripts/llm-subtrans/main.lua", "scripts/llm-subtrans/main.lua"),
+              ("scripts/llm-subtrans/subtrans.py", "scripts/llm-subtrans/subtrans.py"),
+              ("LICENSE", "scripts/llm-subtrans/LICENSE"),
+              ("script-opts/llm_subtrans.conf.example", "script-opts/llm_subtrans.conf.example"),
+          ]
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for src, arc in files:
+                  zf.write(src, arc)
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              assert zf.testzip() is None
+          print("Built:", zip_path, zip_path.stat().st_size, "bytes")
+          PY
+      - name: Attach release archive to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mpv-live-subtrans-${{ github.ref_name }}.zip
+          fail_on_unmatched_files: true

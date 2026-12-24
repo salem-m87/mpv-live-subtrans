@@ -2,6 +2,28 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.0] - 2026-12-25
+
+### Added
+- **Seek-Aware Live Priority & Automatic Backfill:** `main.lua` passes the viewer's current playback position (`--start-time-ms`) and live `seek` signals (`.seek`) to `subtrans.py`. Translation starts immediately from the scene you are watching forward, writes chronologically sorted cues atomically so `mpv` displays them within seconds, and automatically backfills earlier scenes in the background.
+- **Sparse Smart Checkpoint & Resume (`.partial` JSON v2):** Persists out-of-order translated cues, source fingerprints, and `fallback_seqs` so interrupting and resuming works seamlessly across mid-movie seeks and preserves `untranslated_fallback_count` even on pre-completed runs.
+- **Native ASS/SSA Auto Mode for Anime (`output_format=auto|srt|ass`):** Automatically outputs native `.ar.ass` when translating embedded or external `.ass`/`.ssa` tracks — preserving `[Script Info]`, `[V4+ Styles]` (with automatic `Encoding=0 -> 1` upgrade for Arabic `libass` shaping and optional `ass_arabic_font`), vector sign background drawings (`\p1`) with zero LLM token usage, and layout tags (`\pos`, `\move`, `\fad`, `\an`).
+- **Zero-Call Folder-Scoped Series Glossary (`glossary_scope=folder|file|off`):** Automatically remembers recurring character names, transliterations, and grammatical gender across episodes in the same folder with zero extra API calls (stored cleanly in `output_dir` cache without cluttering video folders).
+- **Smart Arabic Single-Line Wrapper:** Automatically splits overly long single-line Arabic dialogue cues (> 54 visible chars) into 2 balanced lines at natural word/punctuation boundaries while keeping `<i>...</i>` balanced and leaving `\pos`/`\move` ASS signs single-line.
+- **Persistent `api_key_file` Option:** Safe file-path option for loading API keys without putting raw secrets on the `mpv` command line.
+- **Comprehensive v2 Test & CI Suite:** Added Lua behavioral test suite (`tests/test_main_lua.lua` running on both `lua5.2` and `luajit`), real headless `mpv` E2E integration test with log-leak verification, Lua/Python/Config contract parity test (`21` → `31` Python tests + `7` Lua suites), `SECURITY.md`, and tag-triggered `.github/workflows/release.yml`.
+
+### Security
+- **Full Traceback Redaction (`H1`):** Replaced filter-only log scrubbing with `RedactingFormatter` so full Python exception tracebacks (`logging.exception` / `exc_info` / `stack_info`) in `subtrans.debug.log` and `stderr` never leak API keys.
+- **CLI Key Hygiene (`H2`):** Removed the recommendation to pass raw keys via `--script-opts=llm_subtrans-api_key=...` (which `mpv` itself logs at startup under `--log-file`) in favor of `llm_subtrans.conf`, OS env vars, or `api_key_file`.
+
+### Fixed & Improved
+- **Smart Legacy Encoding Detection (`H3`):** Checked UTF-8/UTF-16 BOMs first, restricted BOM-less UTF-16 to NUL-striped byte streams, and added byte-adjacency linguistic scoring between `cp1256` (Arabic) and `cp1252` (Western European), fixing `Café` / `España` / `São Paulo` corruption.
+- **Multilingual ISO 639-1/2 Target Track Exclusion (`H4`):** Added full 2-letter and 3-letter ISO codes (`spa`, `fre`/`fra`, `ger`/`deu`, `tur`, `rus`, `jpn`, `kor`, `zho`, `fas`, etc.) and English/native title matching in `main.lua` so non-Arabic target languages never select the target track itself as source.
+- **Instant `429 RPM` Fallback Rotation & Cooldown Wait (`M3`, `M6`):** Hitting per-minute rate limits (`429 RPM`), model-specific `400/422`, or non-matching NDJSON IDs now rotates immediately to the next healthy fallback model (returning to primary once cooldown expires), and properly waits with a live OSD countdown when all models are in cooldown.
+- **Source Overwrite Guard, Safe Cache `.bak`, & External Format Checks (`M1`, `M4`):** Blocked overwriting the active external source subtitle file, saved automatic `.bak` backups in `output_dir` before `--force-restart` overwrites pre-existing unmarked subtitles, cached remote HTTP subtitles on disk, eliminated mid-stream `ffmpeg` fallback duplication, and added a clear `ffmpeg` requirement error for `.sub/.smi/.ttml`.
+- **Per-Run IPC Isolation, Load-Order-Safe `uosc` & Windows Python Sorting (`M2`, `M5`, `L1`–`L3`):** Isolated temporary IPC files by `run_id` (eliminating same-video restart race conditions), observed `user-data/uosc/version` alongside `uosc-version`, Unified `0.0.0.0` / `.local` endpoint detection, sorted `Python313 > Python39` numerically on Windows, and aligned double-press retranslate window to `4.0s`.
+
 ## [v1.0.6] - 2026-12-20
 
 ### Security

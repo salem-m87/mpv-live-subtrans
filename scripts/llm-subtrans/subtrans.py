@@ -4,23 +4,29 @@
 mpv-live-subtrans — Live Streaming LLM Subtitle Translator for mpv (subtrans.py)
 License: MIT
 
-Core capabilities:
-  1. Pure-Dialogue SDH Filter (`--strip-sdh`): removes hearing-impaired annotations
-     (`[sighs]`, `(whispers)`, `[gunshots]`, speaker prefixes, and `♪` music lines)
-     while preserving exact millisecond dialogue timestamps.
-  2. Strict 1-to-1 NDJSON ID-Locking with targeted micro-patch recovery for dropped cues.
-  3. Smart Checkpoint & Resume: validates partial `.srt` output by timestamp, restores
-     dialogue context window, and resumes from the exact next untranslated cue.
-  4. Real-Time Atomic IPC Telemetry: streams live progress, thinking elapsed time,
-     1-second rate-limit cooldown countdowns, and model fallback states to mpv OSD/uosc.
-  5. Zero-Dependency Cross-Platform Runtime: standard-library SSE client, Windows UTF-8
-     stdio enforcement, non-deadlocking ffmpeg pipes, and pure-Python SRT/VTT/ASS parsers.
+Core v2.0 capabilities:
+  1. Seek-Aware Live Priority & Backfill: starts translating immediately from the viewer's
+     current playback position (`--start-time-ms` & live `.seek` signals), then backfills
+     earlier scenes in the background while keeping output chronologically sorted.
+  2. Sparse Smart Checkpoint & Resume: persists out-of-order progress in `.partial` JSON,
+     validates source fingerprints/timestamps, and preserves untranslated fallback counts.
+  3. Zero-Call Rolling Series Glossary: shares character names, transliterations, and
+     grammatical gender across episodes in the same folder without extra API calls.
+  4. Native ASS/SSA Anime Mode (`--output-format auto|srt|ass`): preserves `[Script Info]`,
+     `[V4+ Styles]`, vector sign drawings (`\\p1`), and positioning tags (`\\pos`, `\\move`, `\\an`).
+  5. Pure-Dialogue SDH Filter, Strict 1-to-1 NDJSON ID-Locking, Two-Tier Fast-Rotating
+     Circuit Breaker, Smart Legacy Encoding Detection, and Redacted Diagnostics.
 """
 
 from __future__ import annotations
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import glob
+import hashlib
 import html
 import http.client
 import json
@@ -32,20 +38,35 @@ import re
 import shutil
 import ssl
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import StringIO
 from pathlib import Path
 from subprocess import PIPE, Popen
-from typing import IO, Any, Dict, Iterator, List, Optional, Tuple
+from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "1.0.6"
+VERSION = "2.0.0"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
+
+GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_DEFAULT_MODEL = "gemini-3-flash-preview"
+GEMINI_DEFAULT_FALLBACKS = (
+    "gemini-3-flash-preview,gemini-4-helium,gemini-3.1-flash-lite,"
+    "gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen"
+)
+ENV_KEY_PRECEDENCE: Tuple[str, ...] = (
+    "LLM_SUBTRANS_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GROQ_API_KEY",
+)
 
 
 SYSTEM_PROMPT_TEMPLATE = """\
@@ -70,13 +91,13 @@ matching the scene's emotional register. Avoid literal calques and stiff/archaic
 Transliterate personal names and recurring terms consistently in the target script (never translate personal names).{arabic_style_note}
 5. INLINE FORMATTING: Preserve `<i>...</i>` tags when present, use `- ` dashes ONLY when two speakers \
 talk within the same cue, and encode internal line breaks in `"t"` as `\\n` (at most 2 lines per cue).
-6. Everything above `<<<DIALOGUE_NDJSON>>>` is reference context ONLY — NEVER output context lines.
+6. Everything above `<<<DIALOGUE_NDJSON>>>` is reference context ONLY — NEVER output context lines.{glossary_rule_note}
 {extra_prompt_block}\
 """
 
 USER_BATCH_TEMPLATE = """\
 Media title: {media_title}
-Source track: {track_title}{context_section}
+Source track: {track_title}{glossary_section}{context_section}
 <<<DIALOGUE_NDJSON>>>
 {ndjson_payload}
 """
@@ -96,8 +117,8 @@ PROVIDER_PROFILES: Tuple[ProviderProfile, ...] = (
         name="Gemini",
         key_prefixes=("AIza", "AQ."),
         env_vars=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-        default_model="gemini-3-flash-preview",
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        default_model=GEMINI_DEFAULT_MODEL,
+        base_url=GEMINI_DEFAULT_BASE_URL,
     ),
     ProviderProfile(
         name="OpenRouter",
@@ -130,8 +151,12 @@ PROVIDER_PROFILES: Tuple[ProviderProfile, ...] = (
 )
 
 CONTEXT_WINDOW = 12
+PRECEDING_UNTRANSLATED_CONTEXT = 4
+MAX_GLOSSARY_ENTRIES = 40
+MAX_ARABIC_SINGLE_LINE_CHARS = 54
 MAX_HTTP_SUB_BYTES = 5 * 1024 * 1024  # 5 MB safety limit for remote subtitle files
 HTTP_SUB_TIMEOUT_SECS = 20
+FFMPEG_ONLY_SUB_EXTS = (".sub", ".smi", ".sami", ".ttml", ".dfxp")
 
 RLM = "\u200f"
 RTL_CHAR_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
@@ -139,9 +164,17 @@ ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uF
 ARABIC_END_CHAR_CLASS = r"\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF"
 POS_TAG_RE = re.compile(r"\{\\an[1-9]\}")
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
+ASS_LEADING_TAGS_RE = re.compile(r"^(\s*(?:\{\\[^}]*\}\s*)+)")
+ASS_POS_OR_MOVE_RE = re.compile(r"\\(?:pos|move|org)\s*\(", re.IGNORECASE)
 ASS_DRAWING_TAG_RE = re.compile(r"\{\\[^}]*\\p[1-9]\d*[^}]*\}", re.IGNORECASE)
 ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
+)
+ASS_KEEP_OVERRIDE_TOKEN_RE = re.compile(
+    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
+    r"fr[xyz]?[\d.-]+|fa[xy][\d.-]+|[xy]?bord[\d.]+|[xy]?shad[\d.-]+|be[\d.]+|blur[\d.]+|"
+    r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|i?clip\([^)]*\)|q[0-3]|b[01]|u[01]|s[01])",
+    re.IGNORECASE,
 )
 FONT_TAG_RE = re.compile(r"</?font[^>]*>", re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
@@ -188,6 +221,38 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+class RedactingFormatter(logging.Formatter):
+    """Redacts secrets across the entire formatted record, including tracebacks (`exc_info` / `stack_info`)."""
+
+    def __init__(
+        self,
+        fmt: str,
+        datefmt: Optional[str] = None,
+        redactor: Optional[SecretRedactingFilter] = None,
+    ) -> None:
+        super().__init__(fmt=fmt, datefmt=datefmt)
+        self._redactor = redactor
+
+    @property
+    def explicit_secret(self) -> str:
+        return self._redactor.explicit_secret if self._redactor is not None else ""
+
+    def formatException(self, ei: Any) -> str:
+        return redact_secrets(super().formatException(ei), self.explicit_secret)
+
+    def formatStack(self, stack_info: str) -> str:
+        return redact_secrets(super().formatStack(stack_info), self.explicit_secret)
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved_exc_text = record.exc_text
+        try:
+            out = super().format(record)
+            return redact_secrets(out, self.explicit_secret)
+        finally:
+            if saved_exc_text is None and record.exc_text:
+                record.exc_text = redact_secrets(record.exc_text, self.explicit_secret)
+
+
 def attach_debug_file_logger(log_path_str: str, explicit_secret: str = "") -> Optional[SecretRedactingFilter]:
     if not log_path_str:
         return None
@@ -205,13 +270,18 @@ def attach_debug_file_logger(log_path_str: str, explicit_secret: str = "") -> Op
         redactor = SecretRedactingFilter(explicit_secret=explicit_secret)
         handler.addFilter(redactor)
         handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+            RedactingFormatter(
+                "%(asctime)s [%(levelname)s] %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+                redactor=redactor,
+            )
         )
         root_logger = logging.getLogger()
         root_logger.setLevel(logging.DEBUG)
         root_logger.addHandler(handler)
         logging.info(
-            "=== Session start | Python %s | OS %s ===",
+            "=== Session start v%s | Python %s | OS %s ===",
+            VERSION,
             platform.python_version(),
             platform.platform(),
         )
@@ -244,10 +314,20 @@ def is_local_base_url(base_url: str) -> bool:
     if not base_url:
         return False
     try:
-        host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+        host = (urllib.parse.urlsplit(base_url.strip()).hostname or "").lower().strip("[]")
     except Exception:
         return False
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")
+
+
+def normalize_fs_path_for_compare(path_str: str) -> str:
+    if not path_str or is_http_url(path_str):
+        return (path_str or "").strip()
+    try:
+        resolved = str(Path(path_str).resolve())
+    except OSError:
+        resolved = os.path.abspath(path_str)
+    return os.path.normcase(resolved)
 
 
 def parse_fallback_chain(primary_model: str, fallback_csv: str) -> List[str]:
@@ -295,8 +375,28 @@ def extract_clean_api_error(err_body: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Atomic IPC Telemetry & Cooperative Cancellation
+# Atomic File Helpers, IPC Telemetry & Cooperative Cancellation / Live Seek
 # ---------------------------------------------------------------------------
+
+def write_text_atomic(target_path: Path, content: str, encoding: str = "utf-8") -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
+    last_err: Optional[OSError] = None
+    for _ in range(6):
+        try:
+            tmp.write_text(content, encoding=encoding)
+            os.replace(tmp, target_path)
+            return
+        except OSError as err:
+            last_err = err
+            time.sleep(0.03)
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if last_err is not None:
+        raise last_err
+
 
 def write_ipc_atomic(ipc_path: Path, data: Dict[str, Any]) -> None:
     payload = json.dumps(data, ensure_ascii=False)
@@ -314,13 +414,31 @@ class IPCReporter:
     def __init__(self, ipc_path: Path) -> None:
         self.ipc_path = ipc_path
         self.cancel_path = ipc_path.with_suffix(ipc_path.suffix + ".cancel")
+        self.seek_path = ipc_path.with_suffix(ipc_path.suffix + ".seek")
         self.last_seq: int = 0
         self.last_ts: Tuple[int, int] = (0, 0)
         self.active_model: str = ""
+        self.done_count: int = 0
+        self.total_count: int = 0
 
     def check_cancelled(self) -> None:
         if self.cancel_path.exists():
             raise CancelledError("Cancelled by user")
+
+    def consume_seek_ms(self) -> Optional[int]:
+        if not self.seek_path.is_file():
+            return None
+        try:
+            raw = self.seek_path.read_text(encoding="utf-8", errors="ignore").strip()
+            self.seek_path.unlink(missing_ok=True)
+            val = int(float(raw))
+            return max(0, val)
+        except (OSError, ValueError):
+            try:
+                self.seek_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
 
     def write(
         self,
@@ -331,6 +449,8 @@ class IPCReporter:
         last_ts: Optional[Tuple[int, int]] = None,
         active_model: Optional[str] = None,
         wait_remaining: int = 0,
+        done_count: Optional[int] = None,
+        total_count: Optional[int] = None,
     ) -> None:
         self.check_cancelled()
         if last_seq is not None:
@@ -339,18 +459,23 @@ class IPCReporter:
             self.last_ts = last_ts
         if active_model:
             self.active_model = active_model
+        if done_count is not None:
+            self.done_count = done_count
+        if total_count is not None:
+            self.total_count = total_count
 
-        write_ipc_atomic(
-            self.ipc_path,
-            {
-                "last_seq": self.last_seq,
-                "last_timestamp_millis": list(self.last_ts),
-                "phase": phase,
-                "status_ar": status_ar,
-                "active_model": self.active_model,
-                "wait_remaining": wait_remaining,
-            },
-        )
+        payload: Dict[str, Any] = {
+            "last_seq": self.last_seq,
+            "last_timestamp_millis": list(self.last_ts),
+            "phase": phase,
+            "status_ar": status_ar,
+            "active_model": self.active_model,
+            "wait_remaining": wait_remaining,
+        }
+        if self.total_count > 0:
+            payload["done_count"] = self.done_count
+            payload["total_count"] = self.total_count
+        write_ipc_atomic(self.ipc_path, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +500,7 @@ class OpenAICompatClient:
     def __init__(self, api_key: str, base_url: str) -> None:
         self.api_key = api_key.strip()
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
-        self._no_reasoning_effort: set[str] = set()
+        self._no_reasoning_effort: Set[str] = set()
         self._ssl_ctx = build_ssl_context() if self.base_url.lower().startswith("https://") else None
 
     def _is_gemini_endpoint(self) -> bool:
@@ -469,6 +594,8 @@ class OpenAICompatClient:
                 or "unknown" in low_body
                 or "unrecognized" in low_body
                 or "unsupported" in low_body
+                or "extra_forbidden" in low_body
+                or "invalid_argument" in low_body
             ):
                 if model not in self._no_reasoning_effort:
                     self._no_reasoning_effort.add(model)
@@ -488,10 +615,11 @@ class OpenAICompatClient:
             if e.code == 400 and ("api key not valid" in low_body or "api_key_invalid" in low_body):
                 raise RuntimeError(f"مفتاح API غير صالح: {clean_msg}") from e
 
-            if e.code == 404:
+            if e.code in (400, 404, 422):
+                label = "النموذج أو الرابط غير متاح" if e.code == 404 else "طلب غير متوافق مع النموذج"
                 raise RateLimitOrTransientError(
-                    f"HTTP 404 ({model}): النموذج أو الرابط غير متاح ({clean_msg})",
-                    code=404,
+                    f"HTTP {e.code} ({model}): {label} ({clean_msg})",
+                    code=e.code,
                     daily_quota_exhausted=True,
                 ) from e
 
@@ -591,7 +719,7 @@ class OpenAICompatClient:
 
 
 # ---------------------------------------------------------------------------
-# Dialogue Cue Model, Pure-Dialogue SDH Filter & RTL Formatting
+# Dialogue Cue Model, Pure-Dialogue SDH Filter, Arabic Polish & Line Wrapper
 # ---------------------------------------------------------------------------
 
 def is_ass_vector_drawing(lines: List[str]) -> bool:
@@ -605,12 +733,73 @@ def is_ass_vector_drawing(lines: List[str]) -> bool:
     return False
 
 
-def polish_arabic_lines(lines: List[str]) -> List[str]:
+def _visible_cue_text_len(line: str) -> int:
+    plain = HTML_TAG_RE.sub("", ASS_TAG_RE.sub("", line))
+    plain = plain.replace("\u200f", "").replace("\u200e", "")
+    return len(plain.strip())
+
+
+def wrap_long_arabic_single_line(
+    lines: List[str],
+    max_chars: int = MAX_ARABIC_SINGLE_LINE_CHARS,
+) -> List[str]:
+    """
+    Splits an overly long single-line Arabic subtitle into 2 balanced lines at a natural
+    word/punctuation boundary without breaking HTML/ASS tags or URLs.
+    """
+    if len(lines) != 1:
+        return lines
+    line = lines[0].strip()
+    if "://" in line or _visible_cue_text_len(line) <= max_chars:
+        return lines
+
+    # Identify candidate space indices strictly outside `<...>` and `{...}` tags
+    in_angle = False
+    in_brace = False
+    space_positions: List[int] = []
+    for idx, ch in enumerate(line):
+        if ch == "<":
+            in_angle = True
+        elif ch == ">":
+            in_angle = False
+        elif ch == "{":
+            in_brace = True
+        elif ch == "}":
+            in_brace = False
+        elif ch == " " and not in_angle and not in_brace:
+            space_positions.append(idx)
+
+    if not space_positions:
+        return lines
+
+    n = len(line)
+    mid = n / 2.0
+    low_bound = int(n * 0.28)
+    high_bound = int(n * 0.72)
+    candidates = [p for p in space_positions if low_bound <= p <= high_bound] or space_positions
+
+    def _split_cost(pos: int) -> float:
+        dist = abs(pos - mid)
+        prev_ch = line[pos - 1] if pos > 0 else ""
+        if prev_ch in ("،", "؛", "؟", "!", ":", "."):
+            dist -= n * 0.14
+        return dist
+
+    best_pos = min(candidates, key=_split_cost)
+    left = line[:best_pos].strip()
+    right = line[best_pos + 1 :].strip()
+    if _visible_cue_text_len(left) < 8 or _visible_cue_text_len(right) < 8:
+        return lines
+    return balance_unclosed_italic_tags([left, right])
+
+
+def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
     """
     Conservative Arabic readability polish (never modifies HTML/ASS tags, URLs, decimals, or ellipses):
       - Converts `?`, `,`, `;` to `؟`, `،`, `؛` only when adjacent to Arabic characters.
       - Removes a lone trailing period `.` at the end of a cue line (keeps `..` / `...` / decimals).
       - Normalizes dialogue dash spacing (`- text`).
+      - Wraps overly long single-line Arabic cues (> 54 visible chars) into 2 balanced lines.
     """
     if not lines:
         return lines
@@ -630,15 +819,17 @@ def polish_arabic_lines(lines: List[str]) -> List[str]:
             seg = re.sub(rf"\?(?=\s*[{ARABIC_END_CHAR_CLASS}])", "؟", seg)
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}]),", "،", seg)
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}]);", "؛", seg)
-            seg = re.sub(r"^(\s*)[–—-](?![-–—])\s*", r"\1- ", seg) if len(lines) > 1 or re.match(r"^\s*[-–—](?![-–—])\s+\S", seg) else seg
+            seg = (
+                re.sub(r"^(\s*)[–—-](?![-–—])\s*", r"\1- ", seg)
+                if len(lines) > 1 or re.match(r"^\s*[-–—](?![-–—])\s+\S", seg)
+                else seg
+            )
             parts[i] = seg
 
-        # Normalize leading dash right after an opening tag such as `<i>-text`
         rejoined = "".join(parts)
         if len(lines) > 1:
             rejoined = re.sub(r"^(\s*(?:<i>\s*)?)[–—-](?![-–—])\s*", r"\1- ", rejoined)
 
-        # Strip lone trailing period `.` only on the final line of the cue (never `..` / `...` / decimals)
         if line_idx == last_idx:
             rejoined = re.sub(
                 rf"(?<=[{ARABIC_END_CHAR_CLASS}»\"'\)])\.(?=(?:\s*</[a-zA-Z]+>)*\s*$)",
@@ -646,6 +837,9 @@ def polish_arabic_lines(lines: List[str]) -> List[str]:
                 rejoined,
             )
         polished.append(rejoined)
+
+    if allow_wrap and len(polished) == 1:
+        polished = wrap_long_arabic_single_line(polished)
     return polished
 
 
@@ -678,16 +872,18 @@ def format_rtl_aware_lines(lines: List[str], pos_tag: str = "", strip_sdh: bool 
 
 
 def balance_unclosed_italic_tags(lines: List[str]) -> List[str]:
+    if not lines:
+        return lines
+    # Also ensure per-line tag balance if a single `<i>...</i>` spans across 2 lines
     full = "\n".join(lines)
     opens = len(re.findall(r"<i>", full, flags=re.IGNORECASE))
     closes = len(re.findall(r"</i>", full, flags=re.IGNORECASE))
-    if opens > closes and lines:
-        lines = list(lines)
-        lines[-1] = lines[-1] + ("</i>" * (opens - closes))
-    elif closes > opens and lines:
-        lines = list(lines)
-        lines[0] = ("<i>" * (closes - opens)) + lines[0]
-    return lines
+    out = list(lines)
+    if opens > closes:
+        out[-1] = out[-1] + ("</i>" * (opens - closes))
+    elif closes > opens:
+        out[0] = ("<i>" * (closes - opens)) + out[0]
+    return out
 
 
 def normalize_srt_timestamp_token(token: str) -> Optional[str]:
@@ -726,6 +922,17 @@ def parse_srt_Clock_ms(clock_token: str) -> int:
     return ((hh * 3600) + (mm * 60) + ss) * 1000 + ms
 
 
+def ms_to_ass_timestamp(total_ms: int) -> str:
+    clamped = max(0, int(total_ms))
+    hh = clamped // 3_600_000
+    rem = clamped % 3_600_000
+    mm = rem // 60_000
+    rem %= 60_000
+    ss = rem // 1000
+    cs = (rem % 1000) // 10
+    return f"{hh}:{mm:02d}:{ss:02d}.{cs:02d}"
+
+
 @dataclass(frozen=True)
 class DialogueCue:
     seq: int
@@ -741,13 +948,15 @@ class DialogueCue:
         apply_rtl: bool = True,
         strip_sdh: bool = True,
         polish_arabic: bool = False,
+        seq_override: Optional[int] = None,
     ) -> str:
         base_lines = strip_inline_sdh_artifacts(self.text_lines) if strip_sdh else list(self.text_lines)
         balanced = balance_unclosed_italic_tags(base_lines)
         if polish_arabic:
-            balanced = polish_arabic_lines(balanced)
+            balanced = polish_arabic_lines(balanced, allow_wrap=True)
         rendered = format_rtl_aware_lines(balanced, self.pos_tag, strip_sdh=False) if apply_rtl else balanced
-        return f"{self.seq}\n{self.time_line}\n" + "\n".join(rendered)
+        num = seq_override if seq_override is not None else self.seq
+        return f"{num}\n{self.time_line}\n" + "\n".join(rendered)
 
     @property
     def has_translatable_letters(self) -> bool:
@@ -798,6 +1007,7 @@ def clean_cue_pure_dialogue(cue: DialogueCue) -> Optional[DialogueCue]:
     found_pos = cue.pos_tag
     if is_ass_vector_drawing(cue.text_lines):
         return None
+
     raw_joined = "\n".join(cue.text_lines)
     if not found_pos:
         m = POS_TAG_RE.search(raw_joined)
@@ -890,7 +1100,324 @@ def filter_pure_dialogue_stream(
 
 
 # ---------------------------------------------------------------------------
-# Subtitle Extraction & Parsing (FFmpeg Streaming + Pure-Python Fallbacks)
+# Native ASS/SSA Document Model (Preserves Styles, Layers, Vector Signs & \pos)
+# ---------------------------------------------------------------------------
+
+def sanitize_ass_leading_overrides(raw_text: str) -> str:
+    """Extracts and keeps safe visual/layout ASS override tags (`\\pos`, `\\move`, `\\an`, colors, fades)."""
+    m = ASS_LEADING_TAGS_RE.match(raw_text)
+    if not m:
+        return ""
+    kept_tokens: List[str] = []
+    for block in ASS_TAG_RE.findall(m.group(1)):
+        inner = block[1:-1]
+        for tok in re.findall(r"\\[^\\]+", inner):
+            tok_clean = tok.strip()
+            if ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok_clean):
+                kept_tokens.append(tok_clean)
+    return ("{" + "".join(kept_tokens) + "}") if kept_tokens else ""
+
+
+def _upgrade_ass_style_line(
+    line: str,
+    style_cols: List[str],
+    target_is_arabic: bool,
+    arabic_font: str,
+) -> str:
+    if not style_cols or not line.lower().startswith("style:"):
+        return line
+    payload = line[6:].lstrip()
+    parts = [p.strip() for p in payload.split(",")]
+    if len(parts) < len(style_cols):
+        return line
+    col_idx = {c: i for i, c in enumerate(style_cols)}
+    name_i = col_idx.get("name", 0)
+    font_i = col_idx.get("fontname", -1)
+    enc_i = col_idx.get("encoding", -1)
+
+    if target_is_arabic and enc_i >= 0 and enc_i < len(parts):
+        if parts[enc_i] == "0":
+            parts[enc_i] = "1"
+
+    if arabic_font and font_i >= 0 and font_i < len(parts):
+        style_name_low = parts[name_i].lower() if name_i < len(parts) else ""
+        is_sign_style = any(k in style_name_low for k in ("sign", "ts", "typeset", "title", "op", "ed", "song", "kara"))
+        if not is_sign_style:
+            parts[font_i] = arabic_font
+
+    return "Style: " + ",".join(parts)
+
+
+@dataclass
+class AssEventSlot:
+    start_ms: int
+    order_idx: int
+    is_dialogue: bool
+    prefix_cols: List[str]
+    leading_tags: str
+    raw_line: str
+    cue_seq: Optional[int] = None
+
+
+@dataclass
+class AssDocument:
+    header_lines: List[str]
+    events_format_line: str
+    slots: List[AssEventSlot]
+    cues: List[DialogueCue]
+
+    @classmethod
+    def from_ass_text(
+        cls,
+        text: str,
+        strip_sdh: bool = True,
+        target_is_arabic: bool = True,
+        arabic_font: str = "",
+    ) -> "AssDocument":
+        header_lines: List[str] = []
+        section = ""
+        style_cols: List[str] = []
+        format_cols: List[str] = []
+        events_format_line = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        raw_events: List[Tuple[int, int, List[str], str, str]] = []
+
+        def _parse_ass_ts(ts: str) -> Optional[Tuple[int, str]]:
+            m = re.match(r"^(\d+):(\d{2}):(\d{2})[.](\d{1,3})$", ts.strip())
+            if not m:
+                return None
+            hh, mm, ss, frac = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+            ms = int(frac.ljust(3, "0")[:3])
+            total_ms = ((hh * 3600) + (mm * 60) + ss) * 1000 + ms
+            return total_ms, f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+        order_counter = 0
+        for raw in text.splitlines():
+            stripped = raw.strip().lstrip("\ufeff")
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped.lower()
+                if section != "[events]":
+                    header_lines.append(raw.lstrip("\ufeff"))
+                continue
+
+            if section != "[events]":
+                if section in ("[v4+ styles]", "[v4 styles]"):
+                    if stripped.lower().startswith("format:"):
+                        style_cols = [c.strip().lower() for c in stripped[7:].split(",")]
+                        header_lines.append(raw)
+                    elif stripped.lower().startswith("style:"):
+                        header_lines.append(
+                            _upgrade_ass_style_line(stripped, style_cols, target_is_arabic, arabic_font)
+                        )
+                    else:
+                        header_lines.append(raw)
+                else:
+                    header_lines.append(raw.lstrip("\ufeff"))
+                continue
+
+            low = stripped.lower()
+            if low.startswith("format:"):
+                events_format_line = stripped
+                format_cols = [c.strip().lower() for c in stripped[7:].split(",")]
+                continue
+            if not low.startswith("dialogue:"):
+                continue
+
+            order_counter += 1
+            payload = stripped[9:].lstrip()
+            max_splits = max(len(format_cols) - 1, 9) if format_cols else 9
+            parts = payload.split(",", max_splits)
+            col_map = (
+                {name: i for i, name in enumerate(format_cols)}
+                if format_cols
+                else {"start": 1, "end": 2, "text": 9}
+            )
+            s_idx = col_map.get("start", 1)
+            e_idx = col_map.get("end", 2)
+            t_idx = col_map.get("text", max_splits)
+            if max(s_idx, e_idx, t_idx) >= len(parts):
+                continue
+
+            s_parsed = _parse_ass_ts(parts[s_idx])
+            e_parsed = _parse_ass_ts(parts[e_idx])
+            if not s_parsed or not e_parsed:
+                continue
+
+            raw_events.append((
+                s_parsed[0],
+                order_counter,
+                parts[:t_idx],
+                f"{s_parsed[1]} --> {e_parsed[1]}",
+                parts[t_idx],
+            ))
+
+        raw_events.sort(key=lambda item: (item[0], item[1]))
+        slots: List[AssEventSlot] = []
+        cues: List[DialogueCue] = []
+        next_seq = 0
+
+        for start_ms, ord_i, prefix_cols, srt_tl, raw_txt in raw_events:
+            full_raw_line = f"Dialogue: {','.join(prefix_cols)},{raw_txt}"
+            if ASS_DRAWING_TAG_RE.search(raw_txt):
+                slots.append(
+                    AssEventSlot(
+                        start_ms=start_ms,
+                        order_idx=ord_i,
+                        is_dialogue=False,
+                        prefix_cols=prefix_cols,
+                        leading_tags="",
+                        raw_line=full_raw_line,
+                        cue_seq=None,
+                    )
+                )
+                continue
+
+            leading_tags = sanitize_ass_leading_overrides(raw_txt)
+            pos_m = POS_TAG_RE.search(raw_txt)
+            pos_tag = pos_m.group(0) if pos_m else ""
+            conv = re.sub(r"\{\\i1\}", "<i>", raw_txt, flags=re.IGNORECASE)
+            conv = re.sub(r"\{\\i0\}", "</i>", conv, flags=re.IGNORECASE)
+            conv = conv.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
+            text_lines = [ln.strip() for ln in conv.splitlines() if ln.strip()]
+            if not text_lines or is_ass_vector_drawing(text_lines):
+                continue
+
+            temp_cue = DialogueCue(seq=1, time_line=srt_tl, text_lines=text_lines, pos_tag=pos_tag)
+            if strip_sdh:
+                cleaned = clean_cue_pure_dialogue(temp_cue)
+                if cleaned is None:
+                    continue
+                final_lines = cleaned.text_lines
+                final_pos = cleaned.pos_tag
+            else:
+                final_lines = text_lines
+                final_pos = pos_tag
+
+            next_seq += 1
+            cue = DialogueCue(seq=next_seq, time_line=srt_tl, text_lines=final_lines, pos_tag=final_pos)
+            cues.append(cue)
+            slots.append(
+                AssEventSlot(
+                    start_ms=start_ms,
+                    order_idx=ord_i,
+                    is_dialogue=True,
+                    prefix_cols=prefix_cols,
+                    leading_tags=leading_tags,
+                    raw_line=full_raw_line,
+                    cue_seq=next_seq,
+                )
+            )
+
+        if not any(ln.strip().lower() == "[script info]" for ln in header_lines):
+            font_name = arabic_font or "Arial"
+            header_lines = [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "PlayResX: 1920",
+                "PlayResY: 1080",
+                "WrapStyle: 0",
+                "ScaledBorderAndShadow: yes",
+                "",
+                "[V4+ Styles]",
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding",
+                f"Style: Default,{font_name},58,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+                "0,0,0,0,100,100,0,0,1,2.4,1.0,2,30,30,36,1",
+                "",
+            ]
+
+        return cls(
+            header_lines=header_lines,
+            events_format_line=events_format_line,
+            slots=slots,
+            cues=cues,
+        )
+
+    @classmethod
+    def from_cues(cls, cues: List[DialogueCue], arabic_font: str = "") -> "AssDocument":
+        font_name = arabic_font or "Arial"
+        header_lines = [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            "PlayResX: 1920",
+            "PlayResY: 1080",
+            "WrapStyle: 0",
+            "ScaledBorderAndShadow: yes",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+            "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+            "Alignment, MarginL, MarginR, MarginV, Encoding",
+            f"Style: Default,{font_name},58,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+            "0,0,0,0,100,100,0,0,1,2.4,1.0,2,30,30,36,1",
+            "",
+        ]
+        events_fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        slots: List[AssEventSlot] = []
+        for idx, cue in enumerate(cues, start=1):
+            s_ms, e_ms = cue.time_bounds_ms
+            prefix = ["0", ms_to_ass_timestamp(s_ms), ms_to_ass_timestamp(e_ms), "Default", "", "0", "0", "0", ""]
+            slots.append(
+                AssEventSlot(
+                    start_ms=s_ms,
+                    order_idx=idx,
+                    is_dialogue=True,
+                    prefix_cols=prefix,
+                    leading_tags=cue.pos_tag or "",
+                    raw_line="",
+                    cue_seq=cue.seq,
+                )
+            )
+        return cls(header_lines=header_lines, events_format_line=events_fmt, slots=slots, cues=cues)
+
+    def render(
+        self,
+        completed_map: Dict[int, DialogueCue],
+        apply_rtl: bool = True,
+        strip_sdh: bool = True,
+        polish_arabic: bool = False,
+    ) -> str:
+        out: List[str] = list(self.header_lines)
+        if out and out[-1].strip() != "":
+            out.append("")
+        out.append("[Events]")
+        out.append(self.events_format_line)
+
+        for slot in self.slots:
+            if not slot.is_dialogue:
+                out.append(slot.raw_line)
+                continue
+            if slot.cue_seq is None or slot.cue_seq not in completed_map:
+                continue
+
+            tr_cue = completed_map[slot.cue_seq]
+            lines = strip_inline_sdh_artifacts(tr_cue.text_lines) if strip_sdh else list(tr_cue.text_lines)
+            lines = balance_unclosed_italic_tags(lines)
+            has_explicit_pos = bool(ASS_POS_OR_MOVE_RE.search(slot.leading_tags))
+            if polish_arabic:
+                lines = polish_arabic_lines(lines, allow_wrap=not has_explicit_pos)
+
+            rendered_lines: List[str] = []
+            for raw_ln in lines:
+                cleaned = ASS_TAG_RE.sub("", raw_ln).strip().lstrip("\u200f\u200e")
+                if not cleaned:
+                    continue
+                cleaned = re.sub(r"<i>", r"{\\i1}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"</i>", r"{\\i0}", cleaned, flags=re.IGNORECASE)
+                if apply_rtl and RTL_CHAR_RE.search(cleaned):
+                    cleaned = RLM + cleaned
+                rendered_lines.append(cleaned)
+
+            if not rendered_lines:
+                continue
+            joined_text = slot.leading_tags + r"\N".join(rendered_lines)
+            out.append(f"Dialogue: {','.join(slot.prefix_cols)},{joined_text}")
+
+        return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Subtitle Extraction, Smart Encoding Detection & HTTP Caching
 # ---------------------------------------------------------------------------
 
 def resolve_ffmpeg_bin(configured_bin: str) -> Optional[str]:
@@ -950,7 +1477,67 @@ def resolve_ffmpeg_bin(configured_bin: str) -> Optional[str]:
 
 
 def decode_subtitle_bytes(raw: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1256", "cp1252", "latin-1"):
+    """
+    Zero-dependency subtitle encoding detector:
+      1. Explicit UTF-8 / UTF-16 BOM check first (prevents even-length 8-bit text becoming CJK!).
+      2. Heuristic NUL-byte striping check for BOM-less UTF-16 LE/BE.
+      3. Strict UTF-8 check.
+      4. Linguistic byte-adjacency scoring to disambiguate legacy Arabic `cp1256`
+         (consecutive high-byte words) vs Western `cp1252` / `latin-1` (`Café`, `España`, `São Paulo`).
+    """
+    if not raw:
+        return ""
+
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+
+    if len(raw) >= 4 and (len(raw) % 2 == 0) and (b"\x00" in raw):
+        half = len(raw) // 2
+        even_nuls = sum(1 for b in raw[0::2] if b == 0)
+        odd_nuls = sum(1 for b in raw[1::2] if b == 0)
+        if odd_nuls > half * 0.28 and even_nuls < half * 0.08:
+            try:
+                return raw.decode("utf-16-le")
+            except UnicodeDecodeError:
+                pass
+        elif even_nuls > half * 0.28 and odd_nuls < half * 0.08:
+            try:
+                return raw.decode("utf-16-be")
+            except UnicodeDecodeError:
+                pass
+
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+
+    def _is_ascii_alpha(byte_val: int) -> bool:
+        return (65 <= byte_val <= 90) or (97 <= byte_val <= 122)
+
+    high_pairs = 0
+    latin_adjacent_high = 0
+    n = len(raw)
+    for i, b in enumerate(raw):
+        if b >= 0x80:
+            if i + 1 < n and raw[i + 1] >= 0xC0 and b >= 0xC0:
+                high_pairs += 1
+            prev_latin = i > 0 and _is_ascii_alpha(raw[i - 1])
+            next_latin = (i + 1 < n) and _is_ascii_alpha(raw[i + 1])
+            if prev_latin or next_latin:
+                latin_adjacent_high += 1
+
+    prefer_arabic_cp1256 = high_pairs > latin_adjacent_high
+    order = ("cp1256", "cp1252", "latin-1") if prefer_arabic_cp1256 else ("cp1252", "cp1256", "latin-1")
+    for enc in order:
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -1065,8 +1652,8 @@ def parse_ass_ssa_fallback(text: str) -> Iterator[DialogueCue]:
             continue
         pos_m = POS_TAG_RE.search(raw_txt)
         pos_tag = pos_m.group(0) if pos_m else ""
-        raw_txt = re.sub(r"\{\\i1\}", "<i>", raw_txt)
-        raw_txt = re.sub(r"\{\\i0\}", "</i>", raw_txt)
+        raw_txt = re.sub(r"\{\\i1\}", "<i>", raw_txt, flags=re.IGNORECASE)
+        raw_txt = re.sub(r"\{\\i0\}", "</i>", raw_txt, flags=re.IGNORECASE)
         raw_txt = raw_txt.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
         text_lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
         if text_lines and not is_ass_vector_drawing(text_lines):
@@ -1075,6 +1662,25 @@ def parse_ass_ssa_fallback(text: str) -> Iterator[DialogueCue]:
     cues.sort(key=lambda item: item[0])
     for idx, (_, tl, tlines, ptag) in enumerate(cues, start=1):
         yield DialogueCue(idx, tl, tlines, ptag)
+
+
+def run_ffmpeg_text(cmd_args: List[str]) -> str:
+    logging.info("Running ffmpeg: %s", " ".join(cmd_args))
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            cmd_args,
+            capture_output=True,
+            creationflags=creationflags,
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError(
+            "لم يتم العثور على أداة ffmpeg (ثبّت ffmpeg في النظام أو حدّد مسارها عبر ffmpeg_bin في llm_subtrans.conf)"
+        ) from e
+    if res.returncode != 0:
+        stderr_out = res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"فشل استخراج الترجمة عبر ffmpeg (رمز {res.returncode}): {stderr_out[:180]}")
+    return decode_subtitle_bytes(res.stdout)
 
 
 def stream_ffmpeg_srt(cmd_args: List[str]) -> Iterator[DialogueCue]:
@@ -1163,6 +1769,36 @@ def extract_embedded_subtitle(
     yield from stream_ffmpeg_srt(cmd_args)
 
 
+def extract_embedded_ass_text(
+    ffmpeg_bin: Optional[str],
+    video_url: str,
+    sub_track_id: int,
+    ff_index: int = -1,
+) -> str:
+    if not ffmpeg_bin:
+        raise RuntimeError(
+            "يلزم تثبيت ffmpeg لاستخراج ترجمة الأنمي المدمجة (.ass) من الفيديو"
+        )
+    map_spec = f"0:{ff_index}" if ff_index >= 0 else f"0:s:{sub_track_id}"
+    cmd_args = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        video_url,
+        "-map",
+        map_spec,
+        "-c:s",
+        "ass",
+        "-f",
+        "ass",
+        "-",
+    ]
+    return run_ffmpeg_text(cmd_args)
+
+
 def is_http_url(path: str) -> bool:
     return bool(re.match(r"^https?://", (path or "").strip(), flags=re.IGNORECASE))
 
@@ -1176,9 +1812,27 @@ class _StrictHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
-    """Downloads a remote HTTP/HTTPS subtitle file safely using only stdlib urllib."""
+def fetch_http_subtitle(url: str, cache_dir: Optional[Path] = None) -> Tuple[bytes, str]:
+    """Downloads a remote HTTP/HTTPS subtitle file safely using only stdlib urllib (with optional disk cache)."""
     clean_url = url.strip()
+    cache_data_path: Optional[Path] = None
+    cache_meta_path: Optional[Path] = None
+    if cache_dir is not None:
+        url_hash = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()[:16]
+        cache_data_path = cache_dir / f".http_sub_{url_hash}.cache"
+        cache_meta_path = cache_dir / f".http_sub_{url_hash}.meta.json"
+        if cache_data_path.is_file() and cache_meta_path.is_file():
+            try:
+                age = time.time() - cache_data_path.stat().st_mtime
+                if age < 6 * 3600:
+                    meta = json.loads(cache_meta_path.read_text(encoding="utf-8"))
+                    raw_cached = cache_data_path.read_bytes()
+                    if raw_cached:
+                        logging.info("Loaded cached HTTP subtitle (%d bytes).", len(raw_cached))
+                        return raw_cached, str(meta.get("final_url") or clean_url)
+            except Exception:
+                pass
+
     ssl_ctx = build_ssl_context() if clean_url.lower().startswith("https://") else None
     handlers: List[Any] = [_StrictHTTPRedirectHandler()]
     if ssl_ctx is not None:
@@ -1236,16 +1890,35 @@ def fetch_http_subtitle(url: str) -> Tuple[bytes, str]:
     head_probe = raw[:512].decode("utf-8", errors="ignore").lstrip("\ufeff").lstrip().lower()
     if "text/html" in content_type or head_probe.startswith(("<!doctype html", "<html", "<head")):
         raise RuntimeError("الرابط أعاد صفحة HTML وليس ملف ترجمة نصي.")
+
+    if cache_data_path is not None and cache_meta_path is not None:
+        try:
+            cache_data_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_data_path.write_bytes(raw)
+            write_text_atomic(cache_meta_path, json.dumps({"final_url": final_url}, ensure_ascii=False))
+        except OSError:
+            pass
+
     return raw, final_url
 
 
-def read_external_subtitle(path: str, ffmpeg_bin: Optional[str]) -> Iterator[DialogueCue]:
+def looks_like_ass_text(text: str, ext_hint: str = "") -> bool:
+    if ext_hint.lower() in (".ass", ".ssa"):
+        return True
+    head_low = text[:2048].lstrip("\ufeff").lstrip().lower()
+    return head_low.startswith("[script info]") or ("\n[events]" in head_low and "\ndialogue:" in head_low)
+
+
+def read_external_subtitle(
+    path: str,
+    ffmpeg_bin: Optional[str],
+    cache_dir: Optional[Path] = None,
+) -> Iterator[DialogueCue]:
     if is_http_url(path):
-        raw, final_url = fetch_http_subtitle(path)
+        raw, final_url = fetch_http_subtitle(path, cache_dir=cache_dir)
         text = decode_subtitle_bytes(raw)
         url_ext = Path(urllib.parse.urlsplit(final_url).path).suffix.lower()
-        head_low = text[:1024].lstrip("\ufeff").lstrip().lower()
-        if url_ext in (".ass", ".ssa") or head_low.startswith("[script info]") or "\n[events]" in head_low:
+        if looks_like_ass_text(text, url_ext):
             yield from parse_ass_ssa_fallback(text)
             return
         if "-->" not in text:
@@ -1259,7 +1932,12 @@ def read_external_subtitle(path: str, ffmpeg_bin: Optional[str]) -> Iterator[Dia
         yield from read_srt_vtt_stream(StringIO(text))
         return
 
-    if ffmpeg_bin and ext in (".ass", ".ssa", ".sub", ".smi", ".ttml"):
+    if ext in FFMPEG_ONLY_SUB_EXTS and not ffmpeg_bin:
+        raise RuntimeError(
+            f"صيغة ملف الترجمة الخارجي ({ext}) تتطلب تثبيت أداة ffmpeg لتحويلها."
+        )
+
+    if ffmpeg_bin and (ext in (".ass", ".ssa") or ext in FFMPEG_ONLY_SUB_EXTS):
         cmd_args = [
             ffmpeg_bin,
             "-nostdin",
@@ -1273,99 +1951,271 @@ def read_external_subtitle(path: str, ffmpeg_bin: Optional[str]) -> Iterator[Dia
             "-",
         ]
         try:
-            yielded = False
-            for cue in stream_ffmpeg_srt(cmd_args):
-                yielded = True
-                yield cue
-            if yielded:
+            # Materialize completely before yielding so mid-stream ffmpeg errors never duplicate cues!
+            converted = list(stream_ffmpeg_srt(cmd_args))
+            if converted:
+                yield from converted
                 return
         except Exception as err:
+            if ext in FFMPEG_ONLY_SUB_EXTS:
+                raise RuntimeError(f"تعذّر تحويل ملف الترجمة ({ext}) عبر ffmpeg: {err}") from err
             logging.warning("ffmpeg external subtitle conversion failed (%s); falling back to built-in parser.", err)
 
+    if ext in FFMPEG_ONLY_SUB_EXTS:
+        raise RuntimeError(f"لم يتم العثور على أسطر قابلة للقراءة في ملف الترجمة ({ext}).")
+
     text = decode_subtitle_bytes(Path(path).read_bytes())
-    if ext in (".ass", ".ssa"):
+    if looks_like_ass_text(text, ext):
         yield from parse_ass_ssa_fallback(text)
         return
 
     yield from read_srt_vtt_stream(StringIO(text))
 
 
-def load_existing_translated_cues(srt_path: Path) -> List[DialogueCue]:
-    if not srt_path.is_file():
+def load_existing_translated_cues(sub_path: Path) -> List[DialogueCue]:
+    if not sub_path.is_file():
         return []
     try:
-        raw = srt_path.read_text(encoding="utf-8-sig", errors="replace")
+        raw_bytes = sub_path.read_bytes()
+        raw = decode_subtitle_bytes(raw_bytes)
+        if looks_like_ass_text(raw, sub_path.suffix.lower()):
+            return list(parse_ass_ssa_fallback(raw))
         return list(read_srt_vtt_stream(StringIO(raw)))
     except Exception as err:
-        logging.warning("Could not parse existing translated .srt for resume (%s); starting fresh.", err)
+        logging.warning("Could not parse existing translated subtitle for resume (%s); starting fresh.", err)
         return []
 
 
 # ---------------------------------------------------------------------------
-# Streaming NDJSON Parser
+# Streaming NDJSON Parser (with Optional Zero-Call Glossary Extraction)
 # ---------------------------------------------------------------------------
 
 class NDJSONStreamBuf:
     def __init__(self) -> None:
         self._buf: str = ""
+        self._glossary_updates: Dict[str, str] = {}
 
     def put(self, text: str) -> None:
         if text:
             self._buf += text.replace("\r\n", "\n").replace("\r", "\n")
 
+    def pop_glossary_updates(self) -> Dict[str, str]:
+        if not self._glossary_updates:
+            return {}
+        out = dict(self._glossary_updates)
+        self._glossary_updates.clear()
+        return out
+
     def pop_objects(self, flush_final: bool = False) -> List[Tuple[int, List[str]]]:
         out: List[Tuple[int, List[str]]] = []
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
-            parsed = self._parse_json_line(line)
+            parsed = self._ingest_line(line)
             if parsed is not None:
                 out.append(parsed)
 
         if flush_final and self._buf.strip():
-            parsed = self._parse_json_line(self._buf)
+            parsed = self._ingest_line(self._buf)
             if parsed is not None:
                 out.append(parsed)
             self._buf = ""
 
         return out
 
+    def _ingest_line(self, raw_line: str) -> Optional[Tuple[int, List[str]]]:
+        parsed, gloss = self._parse_json_line_with_glossary(raw_line)
+        if gloss:
+            self._glossary_updates.update(gloss)
+        return parsed
+
     @staticmethod
     def _parse_json_line(raw_line: str) -> Optional[Tuple[int, List[str]]]:
+        parsed, _ = NDJSONStreamBuf._parse_json_line_with_glossary(raw_line)
+        return parsed
+
+    @staticmethod
+    def _parse_json_line_with_glossary(
+        raw_line: str,
+    ) -> Tuple[Optional[Tuple[int, List[str]]], Dict[str, str]]:
         s = raw_line.strip().rstrip(",")
         if not s or CODE_FENCE_RE.match(s) or s in ("[", "]"):
-            return None
+            return None, {}
         if not (s.startswith("{") and s.endswith("}")):
-            return None
+            return None, {}
         try:
             obj = json.loads(s)
         except json.JSONDecodeError:
-            return None
+            return None, {}
 
         if not isinstance(obj, dict) or "i" not in obj:
-            return None
+            return None, {}
+
+        gloss: Dict[str, str] = {}
+        raw_g = obj.get("g")
+        if isinstance(raw_g, dict):
+            for gk, gv in raw_g.items():
+                if isinstance(gk, str) and isinstance(gv, str):
+                    ks = re.sub(r"\s+", " ", gk).strip()
+                    vs = re.sub(r"\s+", " ", gv).strip()
+                    if 2 <= len(ks) <= 45 and 1 <= len(vs) <= 60:
+                        gloss[ks] = vs
+
         trans = None
         for key in ("t", "ar", "tr", "text"):
             if key in obj and obj[key] is not None:
                 trans = obj[key]
                 break
         if trans is None:
-            return None
+            return None, gloss
 
         try:
             seq = int(obj["i"])
         except (ValueError, TypeError):
-            return None
+            return None, gloss
 
         text_str = str(trans).replace("\r\n", "\n").replace("\r", "\n").strip()
         if not text_str:
-            return None
+            return None, gloss
 
         lines = [ln.strip() for ln in text_str.split("\n") if ln.strip()]
-        return (seq, lines) if lines else None
+        return ((seq, lines) if lines else None), gloss
 
 
 # ---------------------------------------------------------------------------
-# Batch Translation Pipeline, Circuit Breaker & Missing-Cue Micro-Patching
+# Zero-Call Series Glossary & Sparse Checkpoint Helpers
+# ---------------------------------------------------------------------------
+
+def resolve_glossary_path(cfg: "CLIConfig", cache_dir: Path) -> Optional[Path]:
+    scope = (cfg.glossary_scope or "folder").strip().lower()
+    if scope == "off":
+        return None
+
+    scope_seed = ""
+    if scope == "file":
+        scope_seed = normalize_fs_path_for_compare(cfg.video_url or cfg.subtitle_url or cfg.output_path)
+    else:
+        # Folder scope: episodes inside the same directory automatically share character names & gender!
+        for candidate in (cfg.video_url, cfg.subtitle_url, cfg.output_path):
+            if not candidate:
+                continue
+            if is_http_url(candidate):
+                sp = urllib.parse.urlsplit(candidate)
+                parent_url_dir = str(Path(urllib.parse.unquote(sp.path)).parent).replace("\\", "/")
+                scope_seed = f"{sp.scheme.lower()}://{sp.netloc.lower()}{parent_url_dir}"
+                break
+            if "://" not in candidate:
+                scope_seed = normalize_fs_path_for_compare(str(Path(candidate).parent))
+                break
+
+    if not scope_seed:
+        return None
+    digest = hashlib.sha256(scope_seed.encode("utf-8")).hexdigest()[:14]
+    return cache_dir / f".glossary_{digest}.json"
+
+
+def load_glossary(glossary_path: Optional[Path]) -> Dict[str, str]:
+    if glossary_path is None or not glossary_path.is_file():
+        return {}
+    try:
+        data = json.loads(glossary_path.read_text(encoding="utf-8"))
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, dict):
+            return {}
+        clean: Dict[str, str] = {}
+        for k, v in entries.items():
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                clean[k.strip()] = v.strip()
+        return clean
+    except Exception:
+        return {}
+
+
+def save_glossary(glossary_path: Optional[Path], glossary: Dict[str, str]) -> None:
+    if glossary_path is None or not glossary:
+        return
+    # Keep most recent MAX_GLOSSARY_ENTRIES entries
+    items = list(glossary.items())[-MAX_GLOSSARY_ENTRIES:]
+    trimmed = dict(items)
+    try:
+        write_text_atomic(
+            glossary_path,
+            json.dumps({"version": 2, "entries": trimmed}, ensure_ascii=False, indent=2),
+        )
+    except OSError:
+        pass
+
+
+def build_glossary_section(glossary: Dict[str, str]) -> str:
+    if not glossary:
+        return ""
+    items = list(glossary.items())[-MAX_GLOSSARY_ENTRIES:]
+    pairs = [f"{k} => {v}" for k, v in items]
+    rows = ["\nEstablished character & term glossary (keep consistent — NEVER output as cues):"]
+    for i in range(0, len(pairs), 5):
+        rows.append("  " + " | ".join(pairs[i : i + 5]))
+    return "\n".join(rows)
+
+
+def compute_cues_fingerprint(cues: List[DialogueCue]) -> str:
+    if not cues:
+        return "empty"
+    raw = f"{len(cues)}|{cues[0].time_line}|{cues[-1].time_line}|{cues[len(cues) // 2].time_line}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def load_sparse_checkpoint(
+    checkpoint_path: Path,
+    all_cues: List[DialogueCue],
+) -> Tuple[Dict[int, DialogueCue], Set[int]]:
+    if not checkpoint_path.is_file() or not all_cues:
+        return {}, set()
+    try:
+        raw = checkpoint_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("version") != 2:
+            return {}, set()
+        if data.get("fingerprint") != compute_cues_fingerprint(all_cues):
+            return {}, set()
+
+        cue_by_seq = {c.seq: c for c in all_cues}
+        restored: Dict[int, DialogueCue] = {}
+        stored_cues = data.get("cues") or {}
+        if isinstance(stored_cues, dict):
+            for k, lines in stored_cues.items():
+                seq = int(k)
+                src = cue_by_seq.get(seq)
+                if src is not None and isinstance(lines, list) and lines:
+                    str_lines = [str(x) for x in lines if str(x).strip()]
+                    if str_lines:
+                        restored[seq] = DialogueCue(src.seq, src.time_line, str_lines, src.pos_tag)
+
+        fb_raw = data.get("fallback_seqs") or []
+        fb_set = {int(x) for x in fb_raw if int(x) in restored}
+        return restored, fb_set
+    except Exception:
+        return {}, set()
+
+
+def save_sparse_checkpoint(
+    checkpoint_path: Path,
+    fingerprint: str,
+    completed_map: Dict[int, DialogueCue],
+    fallback_seqs: Set[int],
+) -> None:
+    if not completed_map:
+        return
+    payload = {
+        "version": 2,
+        "updated_at": int(time.time()),
+        "fingerprint": fingerprint,
+        "fallback_seqs": sorted(fallback_seqs),
+        "cues": {str(seq): cue.text_lines for seq, cue in sorted(completed_map.items())},
+    }
+    write_text_atomic(checkpoint_path, json.dumps(payload, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# Batch Translation Pipeline, Fast-Rotating Circuit Breaker & Micro-Patching
 # ---------------------------------------------------------------------------
 
 def take_cues(iterator: Iterator[DialogueCue], limit: int) -> List[DialogueCue]:
@@ -1379,15 +2229,24 @@ def take_cues(iterator: Iterator[DialogueCue], limit: int) -> List[DialogueCue]:
     return chunk
 
 
-def build_context_section(history: List[Tuple[DialogueCue, DialogueCue]]) -> str:
-    if not history:
-        return ""
-    rows: List[str] = ["\nRecent translated cues (reference context ONLY — NEVER output these):"]
-    for src, dst in history[-CONTEXT_WINDOW:]:
-        src_txt = " / ".join(src.text_lines)
-        dst_txt = " / ".join(dst.text_lines).replace(RLM, "")
-        rows.append(f"  [{src.seq}] {src_txt} => {dst_txt}")
-    return "\n".join(rows)
+def build_context_section(
+    history: List[Tuple[DialogueCue, DialogueCue]],
+    preceding_untranslated: Optional[List[DialogueCue]] = None,
+) -> str:
+    blocks: List[str] = []
+    if history:
+        rows = ["\nRecent translated cues (reference context ONLY — NEVER output these):"]
+        for src, dst in history[-CONTEXT_WINDOW:]:
+            src_txt = " / ".join(src.text_lines)
+            dst_txt = " / ".join(dst.text_lines).replace(RLM, "")
+            rows.append(f"  [{src.seq}] {src_txt} => {dst_txt}")
+        blocks.append("\n".join(rows))
+    elif preceding_untranslated:
+        rows = ["\nPreceding scene dialogue (reference context ONLY — NEVER translate or output these):"]
+        for src in preceding_untranslated[-PRECEDING_UNTRANSLATED_CONTEXT:]:
+            rows.append(f"  [{src.seq}] {' / '.join(src.text_lines)}")
+        blocks.append("\n".join(rows))
+    return "".join(blocks)
 
 
 def sleep_with_live_countdown(
@@ -1410,7 +2269,7 @@ def sleep_with_live_countdown(
 def stream_ndjson_with_patience(
     client: OpenAICompatClient,
     model_chain: List[str],
-    exhausted_models: set[str],
+    exhausted_models: Set[str],
     messages: List[Dict[str, str]],
     reporter: Optional[IPCReporter] = None,
     batch_label: str = "",
@@ -1418,14 +2277,17 @@ def stream_ndjson_with_patience(
     fast_first_batch: bool = False,
     cooldown_models: Optional[Dict[str, float]] = None,
     transient_cooldown_secs: float = 180.0,
+    expected_ids: Optional[Set[int]] = None,
+    glossary_sink: Optional[Dict[str, str]] = None,
 ) -> Iterator[Tuple[int, List[str], str]]:
     """
-    Streams `(seq, translated_lines, model_used)` with a two-tier Circuit Breaker:
-      - Permanent session exclusion (`exhausted_models`): `PerDay` quota exhaustion or `404`.
-      - Temporary cooldown (`cooldown_models`, default 180s): transient `500/502/503/504/529`,
-        allowing the primary model to be retried on later batches of a long film.
-      - Per-minute rate limits (`429 RPM`) pause with a 1-second live OSD countdown.
-      - Empty or safety-filtered responses retry/rotate automatically.
+    Streams `(seq, translated_lines, model_used)` with a fast-rotating two-tier Circuit Breaker:
+      - Permanent session exclusion (`exhausted_models`): `PerDay` quota exhaustion, `404`, or model-specific `400/422`.
+      - Instant temporary cooldown rotation (`cooldown_models`): `429 RPM` (cooldown = retry_after, >= 35s)
+        and transient `500/502/503/504/529` (cooldown = 180s) rotate immediately when a healthy fallback exists,
+        returning to the primary model automatically once its cooldown expires.
+      - Respects actual remaining wait time with a live OSD countdown when ALL models are in cooldown.
+      - Rejects responses with zero matching `expected_ids` so hallucinating models rotate cleanly.
     """
     wait_schedule = [6.0, 12.0, 20.0]
     cooldowns = cooldown_models if cooldown_models is not None else {}
@@ -1436,11 +2298,14 @@ def stream_ndjson_with_patience(
         if m not in exhausted_models and cooldowns.get(m, 0.0) <= now_mono
     ]
     if not candidates:
-        # All models are either permanently exhausted or in temporary cooldown:
-        # pick non-exhausted models sorted by earliest cooldown expiry.
         non_exhausted = [m for m in model_chain if m not in exhausted_models]
         if non_exhausted:
-            candidates = sorted(non_exhausted, key=lambda m: cooldowns.get(m, 0.0))
+            earliest_model = min(non_exhausted, key=lambda m: cooldowns.get(m, 0.0))
+            wait_needed = cooldowns.get(earliest_model, 0.0) - time.monotonic()
+            if wait_needed > 0.08:
+                sleep_with_live_countdown(min(wait_needed, 65.0), reporter, earliest_model)
+            cooldowns.pop(earliest_model, None)
+            candidates = [earliest_model] + [m for m in non_exhausted if m != earliest_model]
         else:
             candidates = [model_chain[-1]]
     last_err: Optional[Exception] = None
@@ -1470,24 +2335,39 @@ def stream_ndjson_with_patience(
                 ):
                     if content:
                         nd_buf.put(content)
-                        for seq, lines in nd_buf.pop_objects(flush_final=False):
+                        objs = nd_buf.pop_objects(flush_final=False)
+                        if glossary_sink is not None:
+                            glossary_sink.update(nd_buf.pop_glossary_updates())
+                        for seq, lines in objs:
+                            if expected_ids is not None and seq not in expected_ids:
+                                continue
                             emitted_any = True
                             yield seq, lines, current_model
 
                     if finish_reason is not None:
                         last_finish_reason = finish_reason
-                        for seq, lines in nd_buf.pop_objects(flush_final=(finish_reason == "stop")):
+                        objs = nd_buf.pop_objects(flush_final=(finish_reason == "stop"))
+                        if glossary_sink is not None:
+                            glossary_sink.update(nd_buf.pop_glossary_updates())
+                        for seq, lines in objs:
+                            if expected_ids is not None and seq not in expected_ids:
+                                continue
                             emitted_any = True
                             yield seq, lines, current_model
                         break
 
-                for seq, lines in nd_buf.pop_objects(flush_final=True):
+                objs = nd_buf.pop_objects(flush_final=True)
+                if glossary_sink is not None:
+                    glossary_sink.update(nd_buf.pop_glossary_updates())
+                for seq, lines in objs:
+                    if expected_ids is not None and seq not in expected_ids:
+                        continue
                     emitted_any = True
                     yield seq, lines, current_model
 
                 if not emitted_any:
                     raise RateLimitOrTransientError(
-                        f"استجابة فارغة أو محجوبة من {current_model} (finish_reason={last_finish_reason})",
+                        f"استجابة فارغة أو بمعرّفات غير متطابقة من {current_model} (finish_reason={last_finish_reason})",
                         retry_after=3.0,
                         code=502,
                     )
@@ -1507,7 +2387,7 @@ def stream_ndjson_with_patience(
                     cooldowns.pop(current_model, None)
                     if has_next_model:
                         next_m = candidates[m_idx + 1]
-                        logging.warning("Quota/404 on %s -> rotating to %s", current_model, next_m)
+                        logging.warning("Quota/incompatible (%s) on %s -> rotating to %s", err.code, current_model, next_m)
                         if reporter is not None:
                             reporter.write(
                                 phase="fallback",
@@ -1515,17 +2395,35 @@ def stream_ndjson_with_patience(
                                 active_model=next_m,
                             )
                         break
-                    if err.code == 404:
+                    if err.code in (400, 403, 404, 422):
                         raise RuntimeError(str(err)) from err
                     raise RuntimeError(
                         f"نفدت الحصة المتاحة لجميع النماذج المحددة ({', '.join(model_chain)})."
                     ) from err
 
+                if err.code == 429 and has_next_model:
+                    rpm_cd = min(90.0, max(err.retry_after, 35.0)) if transient_cooldown_secs >= 1.0 else transient_cooldown_secs
+                    cooldowns[current_model] = time.monotonic() + rpm_cd
+                    next_m = candidates[m_idx + 1]
+                    logging.warning(
+                        "Model %s hit 429 RPM -> temporary %.0fs cooldown, instant rotation to %s",
+                        current_model,
+                        rpm_cd,
+                        next_m,
+                    )
+                    if reporter is not None:
+                        reporter.write(
+                            phase="fallback",
+                            status_ar=f"حدّ الدقيقة في {current_model}؛ متابعة البث فوراً عبر {next_m}...",
+                            active_model=next_m,
+                        )
+                    break
+
                 if err.code in (500, 502, 503, 504, 529) and has_next_model:
                     cooldowns[current_model] = time.monotonic() + transient_cooldown_secs
                     next_m = candidates[m_idx + 1]
                     logging.warning(
-                        "Model %s overloaded/timed out (%s) -> temporary %ds cooldown, rotating to %s",
+                        "Model %s overloaded/invalid (%s) -> temporary %ds cooldown, rotating to %s",
                         current_model,
                         err.code,
                         int(transient_cooldown_secs),
@@ -1546,7 +2444,13 @@ def stream_ndjson_with_patience(
                     raise RuntimeError(f"تعذّر إكمال الطلب بعد عدة محاولات ({current_model}): {err}") from err
 
                 wait_s = err.retry_after if err.retry_after > 0 else wait_schedule[min(attempt, len(wait_schedule) - 1)]
-                logging.info("Model %s cooldown (attempt %d/%d); waiting %.0fs...", current_model, attempt + 1, max_attempts_per_model, wait_s)
+                logging.info(
+                    "Model %s cooldown (attempt %d/%d); waiting %.0fs...",
+                    current_model,
+                    attempt + 1,
+                    max_attempts_per_model,
+                    wait_s,
+                )
                 sleep_with_live_countdown(wait_s, reporter, current_model)
 
     raise RuntimeError(f"تعذّر إكمال الترجمة عبر سلسلة النماذج المحددة: {last_err}")
@@ -1555,7 +2459,7 @@ def stream_ndjson_with_patience(
 def patch_missing_interior_cues(
     client: OpenAICompatClient,
     model_chain: List[str],
-    exhausted_models: set[str],
+    exhausted_models: Set[str],
     system_prompt: str,
     batch_meta: Dict[str, str],
     batch_cleaned: List[DialogueCue],
@@ -1564,6 +2468,8 @@ def patch_missing_interior_cues(
     missing_indices: List[int],
     reporter: Optional[IPCReporter] = None,
     cooldown_models: Optional[Dict[str, float]] = None,
+    glossary: Optional[Dict[str, str]] = None,
+    fallback_seqs_out: Optional[Set[int]] = None,
 ) -> int:
     if not missing_indices:
         return 0
@@ -1589,6 +2495,7 @@ def patch_missing_interior_cues(
     user_prompt = USER_BATCH_TEMPLATE.format(
         media_title=batch_meta["media_title"],
         track_title=batch_meta["track_title"],
+        glossary_section=build_glossary_section(glossary or {}),
         context_section="\n".join(ctx_rows) if len(ctx_rows) > 1 else "",
         ndjson_payload="\n".join(batch_cleaned[i].to_ndjson() for i in missing_indices),
     )
@@ -1609,6 +2516,8 @@ def patch_missing_interior_cues(
             max_attempts_per_model=3,
             fast_first_batch=True,
             cooldown_models=cooldown_models,
+            expected_ids=set(seq_to_idx.keys()),
+            glossary_sink=glossary,
         ):
             idx = seq_to_idx.get(seq)
             if idx is not None and idx not in staged:
@@ -1627,10 +2536,12 @@ def patch_missing_interior_cues(
             src_raw = batch_raw[idx]
             logging.warning("Safety-net preserving source text at seq #%d to maintain sync.", src_raw.seq)
             staged[idx] = DialogueCue(src_raw.seq, src_raw.time_line, src_clean.text_lines, src_raw.pos_tag)
+            if fallback_seqs_out is not None:
+                fallback_seqs_out.add(src_raw.seq)
     return fallback_count
 
 
-def build_system_prompt(dest_lang: str, extra_prompt: str) -> str:
+def build_system_prompt(dest_lang: str, extra_prompt: str, enable_glossary: bool = False) -> str:
     if is_arabic_target_lang(dest_lang):
         sdh_examples = " such as `[يتنهد]`, `(يهمس)`, `[يصرخ]`, or speaker labels `[ديكستر]`"
         arabic_style_note = (
@@ -1643,11 +2554,21 @@ def build_system_prompt(dest_lang: str, extra_prompt: str) -> str:
         sdh_examples = " such as `[sighs]`, `(whispers)`, `[shouts]`, or bracketed speaker labels"
         arabic_style_note = ""
 
+    if enable_glossary:
+        glossary_rule_note = (
+            "\n7. OPTIONAL CHARACTER MEMORY: ONLY on a cue that introduces a NEW recurring character name"
+            ' or key proper term (at most 3 per batch), you may include `"g": {"<SourceName>": "<TargetName>"}`'
+            " on that cue's JSON object to lock name/gender consistency; omit `\"g\"` on ordinary lines."
+        )
+    else:
+        glossary_rule_note = ""
+
     extra_clean = (extra_prompt or "").strip()
     return SYSTEM_PROMPT_TEMPLATE.format(
         dest_lang=dest_lang,
         sdh_examples=sdh_examples,
         arabic_style_note=arabic_style_note,
+        glossary_rule_note=glossary_rule_note,
         extra_prompt_block=f"\n{extra_clean}" if extra_clean else "",
     )
 
@@ -1663,9 +2584,11 @@ def run_translation_batches(
     initial_history: Optional[List[Tuple[DialogueCue, DialogueCue]]] = None,
     reporter: Optional[IPCReporter] = None,
     stats: Optional[Dict[str, int]] = None,
+    glossary: Optional[Dict[str, str]] = None,
 ) -> Iterator[DialogueCue]:
+    """Linear batch streaming generator (retained for direct library callers and backwards compatibility)."""
     history: List[Tuple[DialogueCue, DialogueCue]] = list(initial_history or [])[-CONTEXT_WINDOW:]
-    exhausted_models: set[str] = set()
+    exhausted_models: Set[str] = set()
     cooldown_models: Dict[str, float] = {}
     active_model = model_chain[0]
 
@@ -1682,12 +2605,14 @@ def run_translation_batches(
         staged: Dict[int, DialogueCue] = {}
 
         ndjson_inputs: List[str] = []
+        expected_ids: Set[int] = set()
         for i, cln in enumerate(cleaned_window):
             if not cln.has_translatable_letters:
                 raw = window[i]
                 staged[i] = DialogueCue(raw.seq, raw.time_line, cln.text_lines, raw.pos_tag)
             else:
                 ndjson_inputs.append(cln.to_ndjson())
+                expected_ids.add(cln.seq)
 
         emitted_ptr = 0
         while emitted_ptr in staged:
@@ -1700,6 +2625,7 @@ def run_translation_batches(
             user_prompt = USER_BATCH_TEMPLATE.format(
                 media_title=batch_meta["media_title"],
                 track_title=batch_meta["track_title"],
+                glossary_section=build_glossary_section(glossary or {}),
                 context_section=build_context_section(history),
                 ndjson_payload="\n".join(ndjson_inputs),
             )
@@ -1709,8 +2635,6 @@ def run_translation_batches(
             ]
 
             highest_idx = emitted_ptr - 1
-            # Prefer active model unless its temporary cooldown is active; once the primary model's
-            # cooldown expires, put the primary model first again so long films recover full quality.
             now_mono = time.monotonic()
             primary_model = model_chain[0]
             if primary_model not in exhausted_models and cooldown_models.get(primary_model, 0.0) <= now_mono:
@@ -1727,6 +2651,8 @@ def run_translation_batches(
                 batch_label=f"الدفعة {batch_num}",
                 fast_first_batch=(batch_num == 1),
                 cooldown_models=cooldown_models,
+                expected_ids=expected_ids,
+                glossary_sink=glossary,
             ):
                 active_model = used_model
                 idx = seq_to_idx.get(seq)
@@ -1761,6 +2687,7 @@ def run_translation_batches(
                         missing_indices=missing,
                         reporter=reporter,
                         cooldown_models=cooldown_models,
+                        glossary=glossary,
                     )
                     if stats is not None and fallback_added > 0:
                         stats["untranslated_fallback_count"] = stats.get("untranslated_fallback_count", 0) + fallback_added
@@ -1781,6 +2708,67 @@ def run_translation_batches(
 
 
 # ---------------------------------------------------------------------------
+# Seek-Aware Priority Scheduler (`time-pos` + Live `.seek` + Backfill)
+# ---------------------------------------------------------------------------
+
+def find_cue_index_for_time_ms(all_cues: List[DialogueCue], target_ms: int) -> int:
+    """Finds the 0-based cue index covering or immediately following `target_ms` (with 3s lookbehind)."""
+    if not all_cues or target_ms <= 5000:
+        return 0
+    effective_ms = max(0, target_ms - 3000)
+    for idx, cue in enumerate(all_cues):
+        try:
+            _, end_ms = cue.time_bounds_ms
+        except ValueError:
+            continue
+        if end_ms >= effective_ms:
+            return idx
+    return max(0, len(all_cues) - 1)
+
+
+def select_next_seek_aware_window(
+    all_cues: List[DialogueCue],
+    completed_map: Dict[int, DialogueCue],
+    anchor_idx: int,
+    limit: int,
+) -> Tuple[List[DialogueCue], bool]:
+    """
+    Returns `(contiguous_untranslated_window, is_backfill)`:
+      - First scans forward from `anchor_idx .. N-1`.
+      - Once `anchor_idx .. N-1` is 100% translated, wraps around to backfill `0 .. anchor_idx - 1`.
+    """
+    n = len(all_cues)
+    if limit <= 0 or len(completed_map) >= n:
+        return [], False
+
+    def _collect_from(start_range: range) -> List[DialogueCue]:
+        first_untranslated: Optional[int] = None
+        for idx in start_range:
+            if all_cues[idx].seq not in completed_map:
+                first_untranslated = idx
+                break
+        if first_untranslated is None:
+            return []
+        chunk: List[DialogueCue] = []
+        upper = start_range.stop
+        i = first_untranslated
+        while i < upper and len(chunk) < limit:
+            if all_cues[i].seq in completed_map:
+                break
+            chunk.append(all_cues[i])
+            i += 1
+        return chunk
+
+    clamped_anchor = max(0, min(anchor_idx, n - 1))
+    forward_chunk = _collect_from(range(clamped_anchor, n))
+    if forward_chunk:
+        return forward_chunk, False
+
+    backfill_chunk = _collect_from(range(0, clamped_anchor))
+    return backfill_chunk, True
+
+
+# ---------------------------------------------------------------------------
 # Credentials, CLI Configuration & Smart Resume Orchestrator
 # ---------------------------------------------------------------------------
 
@@ -1796,11 +2784,32 @@ def read_api_key_from_conf(conf_path_str: str) -> str:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            if k.strip().lower() == "api_key":
-                return v.strip().strip('"').strip("'")
+            key_name = k.strip().lower()
+            if key_name == "api_key":
+                val = v.strip().strip('"').strip("'")
+                if val:
+                    return val
+            elif key_name == "api_key_file":
+                kf_val = read_persistent_key_file(v.strip().strip('"').strip("'"))
+                if kf_val:
+                    return kf_val
     except OSError:
         return ""
     return ""
+
+
+def read_persistent_key_file(key_file_str: str) -> str:
+    """Reads a user-managed persistent API key file without deleting it."""
+    if not key_file_str:
+        return ""
+    expanded = os.path.expanduser(os.path.expandvars(key_file_str.strip()))
+    kf = Path(expanded)
+    if not kf.is_file():
+        return ""
+    try:
+        return kf.read_text(encoding="utf-8-sig", errors="replace").strip().strip('"').strip("'")
+    except OSError:
+        return ""
 
 
 def consume_key_file(key_file_str: str) -> str:
@@ -1826,23 +2835,18 @@ def resolve_api_credentials(
     explicit_model: str,
     conf_path: str = "",
     explicit_key: str = "",
+    api_key_file: str = "",
 ) -> Tuple[str, str, str]:
-    """Resolves `(api_key, base_url, model)` from ephemeral key, config file, environment variables, and provider profiles."""
-    key = (explicit_key or "").strip().strip('"').strip("'") or read_api_key_from_conf(conf_path)
+    """Resolves `(api_key, base_url, model)` from key override, persistent key file, `.conf`, or OS env vars."""
+    key = (
+        (explicit_key or "").strip().strip('"').strip("'")
+        or read_persistent_key_file(api_key_file)
+        or read_api_key_from_conf(conf_path)
+    )
     matched_env_name = ""
 
     if not key:
-        # Must match `env_order` in main.lua so Lua and Python always pick the same provider
-        env_candidates = (
-            "LLM_SUBTRANS_API_KEY",
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "OPENAI_API_KEY",
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "GROQ_API_KEY",
-        )
-        for env_name in env_candidates:
+        for env_name in ENV_KEY_PRECEDENCE:
             val = os.environ.get(env_name, "").strip().strip('"').strip("'")
             if val:
                 key = val
@@ -1907,6 +2911,13 @@ class CLIConfig:
     key_file: str = ""
     polish_arabic: str = "yes"
     resolved_key_override: str = ""
+    api_key_file: str = ""
+    start_time_ms: int = 0
+    checkpoint_path: str = ""
+    output_format: str = "auto"
+    sub_codec: str = ""
+    glossary_scope: str = "folder"
+    ass_arabic_font: str = ""
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
         key, base_url, model = resolve_api_credentials(
@@ -1914,6 +2925,7 @@ class CLIConfig:
             self.model,
             self.conf_path,
             explicit_key=self.resolved_key_override,
+            api_key_file=self.api_key_file,
         )
         return OpenAICompatClient(api_key=key, base_url=base_url), model
 
@@ -1935,7 +2947,7 @@ class CLIConfig:
 def parse_cli_config() -> CLIConfig:
     parser = argparse.ArgumentParser(
         prog="mpv-live-subtrans",
-        description="Live streaming LLM subtitle translator for mpv (Pure Dialogue + Smart Resume)",
+        description="Live streaming LLM subtitle translator for mpv v2 (Seek-Aware + Series Glossary + Native ASS)",
     )
     parser.add_argument("--model", default="", help="Primary LLM model identifier")
     parser.add_argument("--fallback-models", default="", help="Comma-separated ordered fallback model IDs")
@@ -1944,7 +2956,8 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--video-url", default="", help="Source video path or stream URL")
     parser.add_argument("--sub-track-id", default=0, type=int, help="0-based embedded subtitle stream ordinal")
     parser.add_argument("--ff-index", default=-1, type=int, help="Exact container stream index (0:ff_index)")
-    parser.add_argument("--subtitle-url", default="", help="External subtitle file path")
+    parser.add_argument("--sub-codec", default="", help="Source subtitle codec hint (e.g. ass, ssa, subrip)")
+    parser.add_argument("--subtitle-url", default="", help="External subtitle file path or HTTP(S) URL")
     parser.add_argument(
         "--dest-lang",
         default="Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)",
@@ -1952,15 +2965,36 @@ def parse_cli_config() -> CLIConfig:
     parser.add_argument("--batch-size", type=int, default=120)
     parser.add_argument("--first-batch-size", type=int, default=20)
     parser.add_argument("--output-path", required=True)
+    parser.add_argument("--output-format", choices=["auto", "srt", "ass"], default="auto")
     parser.add_argument("--ipc-path", required=True)
+    parser.add_argument("--checkpoint-path", default="", help="Persistent .partial checkpoint path across runs")
+    parser.add_argument("--start-time-ms", type=int, default=0, help="Viewer playback position in milliseconds")
+    parser.add_argument("--glossary-scope", choices=["folder", "file", "off"], default="folder")
+    parser.add_argument("--ass-arabic-font", default="", help="Optional font override for dialogue styles in .ass output")
     parser.add_argument("--extra-prompt", default="")
     parser.add_argument("--strip-sdh", choices=["yes", "no"], default="yes")
-    parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial .srt and translate from cue 1")
+    parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial output and translate fresh")
     parser.add_argument("--debug-log", default="", help="Optional path to sanitized diagnostic log file")
-    parser.add_argument("--conf-path", default="", help="Optional path to llm_subtrans.conf to read api_key without leaking into process env")
-    parser.add_argument("--key-file", default="", help="Optional ephemeral file holding api_key (read and immediately deleted)")
-    parser.add_argument("--polish-arabic", choices=["yes", "no"], default="yes", help="Apply conservative Arabic punctuation/dash polish")
+    parser.add_argument("--conf-path", default="", help="Optional path to llm_subtrans.conf")
+    parser.add_argument("--key-file", default="", help="Optional ephemeral file holding api_key (read and deleted)")
+    parser.add_argument("--api-key-file", default="", help="Optional persistent user file holding api_key (not deleted)")
+    parser.add_argument("--polish-arabic", choices=["yes", "no"], default="yes", help="Apply Arabic punctuation/wrap polish")
     return CLIConfig(**vars(parser.parse_args()))
+
+
+def is_cue_translated_vs_source(
+    src_cue: DialogueCue,
+    tr_cue: DialogueCue,
+    target_is_arabic: bool = True,
+) -> bool:
+    tr_joined = " ".join(tr_cue.text_lines)
+    if not src_cue.has_translatable_letters:
+        return True
+    if target_is_arabic:
+        return bool(ARABIC_CHAR_RE.search(tr_joined))
+    return bool(tr_cue.normalized_plain_text()) and (
+        tr_cue.normalized_plain_text() != src_cue.normalized_plain_text()
+    )
 
 
 def match_resumable_prefix(
@@ -1981,16 +3015,7 @@ def match_resumable_prefix(
         except StopIteration:
             break
 
-        tr_joined = " ".join(tr_cue.text_lines)
-        if not src_cue.has_translatable_letters:
-            is_translated = True
-        elif target_is_arabic:
-            is_translated = bool(ARABIC_CHAR_RE.search(tr_joined))
-        else:
-            is_translated = bool(tr_cue.normalized_plain_text()) and (
-                tr_cue.normalized_plain_text() != src_cue.normalized_plain_text()
-            )
-
+        is_translated = is_cue_translated_vs_source(src_cue, tr_cue, target_is_arabic=target_is_arabic)
         if src_cue.time_line.strip() == tr_cue.time_line.strip() and is_translated:
             normalized_tr = DialogueCue(
                 seq=src_cue.seq,
@@ -2014,23 +3039,111 @@ def match_resumable_prefix(
     return valid_prefix, history, remaining_gen()
 
 
+def match_resumable_any_order(
+    all_cues: List[DialogueCue],
+    existing_translated: List[DialogueCue],
+    target_is_arabic: bool = True,
+) -> Tuple[Dict[int, DialogueCue], Set[int]]:
+    """Matches existing `.srt`/`.ass` cues by timestamp (supports both contiguous and sparse files)."""
+    if not existing_translated or not all_cues:
+        return {}, set()
+
+    by_tl: Dict[str, List[DialogueCue]] = {}
+    for tr in existing_translated:
+        by_tl.setdefault(tr.time_line.strip(), []).append(tr)
+
+    restored: Dict[int, DialogueCue] = {}
+    fallback_seqs: Set[int] = set()
+    all_timestamps_matched = len(existing_translated) == len(all_cues)
+
+    for src in all_cues:
+        bucket = by_tl.get(src.time_line.strip())
+        if not bucket:
+            all_timestamps_matched = False
+            continue
+        tr = bucket.pop(0)
+        if is_cue_translated_vs_source(src, tr, target_is_arabic=target_is_arabic):
+            restored[src.seq] = DialogueCue(src.seq, src.time_line, tr.text_lines, src.pos_tag)
+        elif all_timestamps_matched and tr.normalized_plain_text() == src.cleaned_for_llm().normalized_plain_text():
+            # Previously completed 100% file where this specific cue fell back to source text
+            restored[src.seq] = DialogueCue(src.seq, src.time_line, tr.text_lines, src.pos_tag)
+            fallback_seqs.add(src.seq)
+
+    return restored, fallback_seqs
+
+
+def detect_effective_output_format(cfg: CLIConfig, out_path: Path) -> str:
+    fmt = (cfg.output_format or "auto").strip().lower()
+    if fmt in ("srt", "ass"):
+        return fmt
+    if out_path.suffix.lower() in (".ass", ".ssa"):
+        return "ass"
+    codec = (cfg.sub_codec or "").strip().lower()
+    if codec in ("ass", "ssa"):
+        return "ass"
+    if cfg.subtitle_url and not is_http_url(cfg.subtitle_url):
+        if Path(cfg.subtitle_url).suffix.lower() in (".ass", ".ssa"):
+            return "ass"
+    elif cfg.subtitle_url and is_http_url(cfg.subtitle_url):
+        url_ext = Path(urllib.parse.urlsplit(cfg.subtitle_url).path).suffix.lower()
+        if url_ext in (".ass", ".ssa"):
+            return "ass"
+    return "srt"
+
+
+def render_srt_document(
+    completed_map: Dict[int, DialogueCue],
+    strip_sdh: bool,
+    polish_arabic: bool,
+) -> str:
+    blocks: List[str] = []
+    for out_idx, seq in enumerate(sorted(completed_map.keys()), start=1):
+        cue = completed_map[seq]
+        blocks.append(
+            cue.to_srt_block(
+                apply_rtl=True,
+                strip_sdh=strip_sdh,
+                polish_arabic=polish_arabic,
+                seq_override=out_idx,
+            )
+        )
+    return ("\n\n".join(blocks) + "\n\n") if blocks else ""
+
+
 def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
+    out_path = Path(cfg.output_path)
+    cache_dir = ipc_path.parent
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Guard against overwriting the input source subtitle file itself (M1)
+    if cfg.subtitle_url and not is_http_url(cfg.subtitle_url):
+        if normalize_fs_path_for_compare(cfg.subtitle_url) == normalize_fs_path_for_compare(cfg.output_path):
+            raise RuntimeError(
+                "لا يمكن حفظ الترجمة فوق ملف الترجمة المصدر نفسه — اختر لغة هدف مختلفة أو مسار إخراج مختلف."
+            )
+
     client, model = cfg.create_client()
-    model_chain = parse_fallback_chain(model, cfg.fallback_models)
+    default_chain = GEMINI_DEFAULT_FALLBACKS if (not cfg.fallback_models and client._is_gemini_endpoint()) else cfg.fallback_models
+    model_chain = parse_fallback_chain(model, default_chain)
     ffmpeg_bin = resolve_ffmpeg_bin(cfg.ffmpeg_bin)
     strip_sdh = cfg.strip_sdh == "yes"
     dest_lang = cfg.resolved_dest_lang
     target_is_arabic = is_arabic_target_lang(dest_lang)
     polish_arabic = (cfg.polish_arabic == "yes") and target_is_arabic
-    system_prompt = build_system_prompt(dest_lang, cfg.extra_prompt)
+
+    glossary_path = resolve_glossary_path(cfg, cache_dir)
+    glossary = load_glossary(glossary_path)
+    enable_glossary = glossary_path is not None
+    system_prompt = build_system_prompt(dest_lang, cfg.extra_prompt, enable_glossary=enable_glossary)
 
     reporter = IPCReporter(ipc_path)
     reporter.active_model = model
 
-    partial_marker = ipc_path.with_suffix(".partial")
-    srt_path = Path(cfg.output_path)
-    srt_path.parent.mkdir(parents=True, exist_ok=True)
+    partial_marker = Path(cfg.checkpoint_path) if cfg.checkpoint_path else ipc_path.with_suffix(".partial")
     partial_marker.parent.mkdir(parents=True, exist_ok=True)
+
+    effective_format = detect_effective_output_format(cfg, out_path)
 
     reporter.write(
         phase="extracting",
@@ -2039,157 +3152,411 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
     )
 
     logging.info(
-        "Target: %s | Endpoint: %s | Chain: %s | Strip-SDH: %s | Force-Restart: %s",
+        "v%s | Target: %s | Format: %s | Endpoint: %s | Chain: %s | Strip-SDH: %s | Start-ms: %d | Force-Restart: %s",
+        VERSION,
         dest_lang,
+        effective_format,
         client.base_url,
         " -> ".join(model_chain),
         strip_sdh,
+        cfg.start_time_ms,
         cfg.force_restart,
     )
 
-    existing_tr = [] if cfg.force_restart else load_existing_translated_cues(srt_path)
+    ass_doc: Optional[AssDocument] = None
+    all_cues: List[DialogueCue] = []
 
-    if cfg.subtitle_url:
-        raw_cues = read_external_subtitle(cfg.subtitle_url, ffmpeg_bin)
-    else:
-        raw_cues = extract_embedded_subtitle(
-            ffmpeg_bin=ffmpeg_bin,
-            video_url=cfg.video_url,
-            sub_track_id=cfg.sub_track_id,
-            ff_index=cfg.ff_index,
+    if effective_format == "ass":
+        raw_ass_text: Optional[str] = None
+        if cfg.subtitle_url:
+            if is_http_url(cfg.subtitle_url):
+                raw_bytes, final_u = fetch_http_subtitle(cfg.subtitle_url, cache_dir=cache_dir)
+                decoded = decode_subtitle_bytes(raw_bytes)
+                url_ext = Path(urllib.parse.urlsplit(final_u).path).suffix.lower()
+                if looks_like_ass_text(decoded, url_ext):
+                    raw_ass_text = decoded
+            else:
+                local_p = Path(cfg.subtitle_url)
+                decoded = decode_subtitle_bytes(local_p.read_bytes())
+                if looks_like_ass_text(decoded, local_p.suffix.lower()):
+                    raw_ass_text = decoded
+        else:
+            try:
+                raw_ass_text = extract_embedded_ass_text(
+                    ffmpeg_bin=ffmpeg_bin,
+                    video_url=cfg.video_url,
+                    sub_track_id=cfg.sub_track_id,
+                    ff_index=cfg.ff_index,
+                )
+            except Exception as err:
+                if (cfg.output_format or "auto").lower() == "ass":
+                    raise
+                logging.warning("Embedded ASS extraction failed (%s); falling back to SRT mode.", err)
+                effective_format = "srt"
+
+        if effective_format == "ass":
+            if raw_ass_text is not None:
+                ass_doc = AssDocument.from_ass_text(
+                    raw_ass_text,
+                    strip_sdh=strip_sdh,
+                    target_is_arabic=target_is_arabic,
+                    arabic_font=cfg.ass_arabic_font.strip(),
+                )
+                all_cues = ass_doc.cues
+            else:
+                raw_iter = read_external_subtitle(cfg.subtitle_url, ffmpeg_bin, cache_dir=cache_dir)
+                all_cues = list(filter_pure_dialogue_stream(raw_iter, strip_sdh=strip_sdh))
+                ass_doc = AssDocument.from_cues(all_cues, arabic_font=cfg.ass_arabic_font.strip())
+
+    if effective_format != "ass":
+        if cfg.subtitle_url:
+            raw_cues = read_external_subtitle(cfg.subtitle_url, ffmpeg_bin, cache_dir=cache_dir)
+        else:
+            raw_cues = extract_embedded_subtitle(
+                ffmpeg_bin=ffmpeg_bin,
+                video_url=cfg.video_url,
+                sub_track_id=cfg.sub_track_id,
+                ff_index=cfg.ff_index,
+            )
+        all_cues = list(filter_pure_dialogue_stream(raw_cues, strip_sdh=strip_sdh))
+
+    if not all_cues:
+        raise RuntimeError("لم يتم العثور على أي أسطر حوارية قابلة للترجمة في المسار المحدد.")
+
+    total_cues = len(all_cues)
+    reporter.total_count = total_cues
+    fingerprint = compute_cues_fingerprint(all_cues)
+    preexisting_unmarked_file = out_path.is_file() and not partial_marker.is_file()
+
+    completed_map: Dict[int, DialogueCue] = {}
+    fallback_seqs: Set[int] = set()
+
+    if not cfg.force_restart:
+        completed_map, fallback_seqs = load_sparse_checkpoint(partial_marker, all_cues)
+        if not completed_map and out_path.is_file():
+            existing_tr = load_existing_translated_cues(out_path)
+            completed_map, fallback_seqs = match_resumable_any_order(
+                all_cues,
+                existing_tr,
+                target_is_arabic=target_is_arabic,
+            )
+
+    # Pre-stage cues that have no translatable letters (numbers/symbols only)
+    non_letter_cues: Dict[int, DialogueCue] = {}
+    for cue in all_cues:
+        if cue.seq not in completed_map:
+            cln = cue.cleaned_for_llm()
+            if not cln.has_translatable_letters:
+                non_letter_cues[cue.seq] = DialogueCue(cue.seq, cue.time_line, cln.text_lines, cue.pos_tag)
+
+    if len(completed_map) + len(non_letter_cues) >= total_cues and completed_map:
+        completed_map.update(non_letter_cues)
+        logging.info("Existing translated output is already 100%% complete (%d cues)!", total_cues)
+        partial_marker.unlink(missing_ok=True)
+        last_cue = all_cues[-1]
+        fb_count = len(fallback_seqs)
+        done_msg = (
+            f"اكتملت الترجمة ({fb_count} سطر بقي بنصه الأصلي للحفاظ على التزامن)"
+            if fb_count > 0
+            else "الترجمة مكتملة مسبقاً 100% ✓"
         )
-
-    clean_cues = filter_pure_dialogue_stream(raw_cues, strip_sdh=strip_sdh)
-    resumed_prefix, resume_history, remaining_cues = match_resumable_prefix(
-        clean_cues,
-        existing_tr,
-        target_is_arabic=target_is_arabic,
-    )
-
-    first_remaining = take_cues(remaining_cues, 1)
-    if not first_remaining and resumed_prefix:
-        logging.info("Existing translated .srt is already 100%% complete (%d cues)!", len(resumed_prefix))
-        if partial_marker.exists():
-            partial_marker.unlink(missing_ok=True)
-        last_cue = resumed_prefix[-1]
-        reporter.write(
-            phase="done",
-            status_ar="الترجمة مكتملة مسبقاً 100% ✓",
-            last_seq=last_cue.seq,
-            last_ts=last_cue.time_bounds_ms,
-            active_model=model,
+        write_ipc_atomic(
+            ipc_path,
+            {
+                "last_seq": last_cue.seq,
+                "last_timestamp_millis": list(last_cue.time_bounds_ms),
+                "phase": "done",
+                "status_ar": done_msg,
+                "active_model": model,
+                "wait_remaining": 0,
+                "untranslated_fallback_count": fb_count,
+                "done_count": total_cues,
+                "total_count": total_cues,
+            },
         )
         return
 
-    def chained_remaining() -> Iterator[DialogueCue]:
-        for c in first_remaining:
-            yield c
-        yield from remaining_cues
+    had_initial_resume = bool(completed_map)
+    completed_map.update(non_letter_cues)
 
-    # Lazy file creation: do NOT create `srt_path` or `.partial` until at least one cue
-    # is ready to write, preventing stale 0-byte `.ar.srt` files on early API/network errors.
-    wrote_any = False
-    srt_out: Optional[IO[str]] = None
-    stats: Dict[str, int] = {"untranslated_fallback_count": 0}
+    # Lazy output & safe cache backup: never create 0-byte files on early API error,
+    # and back up pre-existing human subtitles into `cache_dir` before `--force-restart` overwrites them.
+    wrote_any_llm = had_initial_resume
+    backed_up_existing = False
+    last_disk_flush = 0.0
+    unflushed_cues = 0
 
-    def _ensure_output_open() -> IO[str]:
-        nonlocal srt_out
-        if srt_out is None:
-            partial_marker.write_text(str(int(time.time())), encoding="utf-8")
-            srt_out = srt_path.open("w", encoding="utf-8-sig")
-        return srt_out
+    def _flush_output_to_disk(force: bool = False) -> None:
+        nonlocal backed_up_existing, last_disk_flush, unflushed_cues
+        if not wrote_any_llm or not completed_map:
+            return
+        now = time.monotonic()
+        if not force and unflushed_cues < 4 and (now - last_disk_flush) < 0.35:
+            return
 
-    try:
-        if resumed_prefix:
-            fh = _ensure_output_open()
-            logging.info(
-                "Smart Resume: restored %d translated cues; continuing from #%d.",
-                len(resumed_prefix),
-                len(resumed_prefix) + 1,
-            )
-            for cue in resumed_prefix:
-                wrote_any = True
-                fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh, polish_arabic=polish_arabic))
-                fh.write("\n\n")
-            fh.flush()
-            last_resumed = resumed_prefix[-1]
-            reporter.write(
-                phase="resuming",
-                status_ar=f"تم استئناف الترجمة من السطر {last_resumed.seq + 1}...",
-                last_seq=last_resumed.seq,
-                last_ts=last_resumed.time_bounds_ms,
-                active_model=model,
-            )
-
-        stream = run_translation_batches(
-            client=client,
-            model_chain=model_chain,
-            batch_size=max(10, cfg.batch_size),
-            first_batch_size=max(6, cfg.first_batch_size),
-            system_prompt=system_prompt,
-            batch_meta=cfg.batch_metadata,
-            cues=chained_remaining(),
-            initial_history=resume_history,
-            reporter=reporter,
-            stats=stats,
-        )
-
-        for cue in stream:
-            fh = _ensure_output_open()
-            wrote_any = True
-            fh.write(cue.to_srt_block(apply_rtl=True, strip_sdh=strip_sdh, polish_arabic=polish_arabic))
-            fh.write("\n\n")
-            fh.flush()
-
-            reporter.write(
-                phase="streaming",
-                status_ar=f"جاري البث اللحظي (السطر {cue.seq})",
-                last_seq=cue.seq,
-                last_ts=cue.time_bounds_ms,
-            )
-    finally:
-        if srt_out is not None:
+        if cfg.force_restart and preexisting_unmarked_file and not backed_up_existing and out_path.is_file():
             try:
-                srt_out.close()
-            except Exception:
-                pass
-        if not wrote_any and not resumed_prefix:
-            partial_marker.unlink(missing_ok=True)
-            try:
-                if srt_path.is_file() and srt_path.stat().st_size == 0:
-                    srt_path.unlink(missing_ok=True)
+                bak_path = cache_dir / f"{out_path.name}.bak"
+                shutil.copy2(out_path, bak_path)
+                logging.info("Backed up pre-existing subtitle to %s", bak_path)
             except OSError:
                 pass
+            backed_up_existing = True
 
-    if not wrote_any:
+        save_sparse_checkpoint(partial_marker, fingerprint, completed_map, fallback_seqs)
+        if effective_format == "ass" and ass_doc is not None:
+            rendered = ass_doc.render(
+                completed_map,
+                apply_rtl=True,
+                strip_sdh=strip_sdh,
+                polish_arabic=polish_arabic,
+            )
+            write_text_atomic(out_path, rendered, encoding="utf-8-sig")
+        else:
+            rendered = render_srt_document(
+                completed_map,
+                strip_sdh=strip_sdh,
+                polish_arabic=polish_arabic,
+            )
+            write_text_atomic(out_path, rendered, encoding="utf-8-sig")
+
+        last_disk_flush = time.monotonic()
+        unflushed_cues = 0
+
+    anchor_idx = find_cue_index_for_time_ms(all_cues, cfg.start_time_ms)
+    if had_initial_resume:
+        _flush_output_to_disk(force=True)
+        logging.info(
+            "Smart Resume: restored %d/%d translated cues (seek anchor cue #%d).",
+            len(completed_map),
+            total_cues,
+            all_cues[anchor_idx].seq,
+        )
+        anchor_cue = all_cues[anchor_idx]
+        reporter.write(
+            phase="resuming",
+            status_ar=f"تم استئناف الترجمة ({len(completed_map)}/{total_cues} سطر محفوظ)...",
+            last_seq=anchor_cue.seq,
+            last_ts=anchor_cue.time_bounds_ms,
+            active_model=model,
+            done_count=len(completed_map),
+            total_count=total_cues,
+        )
+
+    exhausted_models: Set[str] = set()
+    cooldown_models: Dict[str, float] = {}
+    active_model = model_chain[0]
+    eff_batch_size = max(10, cfg.batch_size)
+    eff_first_size = min(max(6, cfg.first_batch_size), eff_batch_size)
+    next_batch_fast = True
+    batch_num = 0
+
+    try:
+        while len(completed_map) < total_cues:
+            reporter.check_cancelled()
+            live_seek_ms = reporter.consume_seek_ms()
+            if live_seek_ms is not None:
+                new_anchor = find_cue_index_for_time_ms(all_cues, live_seek_ms)
+                if all_cues[new_anchor].seq not in completed_map:
+                    anchor_idx = new_anchor
+                    next_batch_fast = True
+                    logging.info("Live seek detected (%dms) -> prioritizing from cue #%d", live_seek_ms, all_cues[anchor_idx].seq)
+
+            cur_limit = eff_first_size if next_batch_fast else eff_batch_size
+            window, is_backfill = select_next_seek_aware_window(
+                all_cues,
+                completed_map,
+                anchor_idx=anchor_idx,
+                limit=cur_limit,
+            )
+            if not window:
+                break
+
+            batch_num += 1
+            was_fast_batch = next_batch_fast
+            next_batch_fast = False
+
+            cleaned_window = [c.cleaned_for_llm() for c in window]
+            seq_to_idx: Dict[int, int] = {c.seq: i for i, c in enumerate(window)}
+            staged: Dict[int, DialogueCue] = {}
+            ndjson_inputs = [cln.to_ndjson() for cln in cleaned_window]
+            expected_ids = {cln.seq for cln in cleaned_window}
+
+            # Build context from immediately preceding cues in `all_cues`
+            first_zero_idx = window[0].seq - 1
+            local_history: List[Tuple[DialogueCue, DialogueCue]] = []
+            preceding_raw: List[DialogueCue] = []
+            ctx_start = max(0, first_zero_idx - CONTEXT_WINDOW)
+            for c_i in range(ctx_start, first_zero_idx):
+                prev_src = all_cues[c_i]
+                prev_tr = completed_map.get(prev_src.seq)
+                if prev_tr is not None:
+                    local_history.append((prev_src.cleaned_for_llm(), prev_tr))
+                else:
+                    preceding_raw.append(prev_src.cleaned_for_llm())
+
+            glossary_before_len = len(glossary)
+            user_prompt = USER_BATCH_TEMPLATE.format(
+                media_title=cfg.batch_metadata["media_title"],
+                track_title=cfg.batch_metadata["track_title"],
+                glossary_section=build_glossary_section(glossary),
+                context_section=build_context_section(local_history, preceding_untranslated=preceding_raw),
+                ndjson_payload="\n".join(ndjson_inputs),
+            )
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+
+            now_mono = time.monotonic()
+            primary_model = model_chain[0]
+            if primary_model not in exhausted_models and cooldown_models.get(primary_model, 0.0) <= now_mono:
+                ordered_chain = list(model_chain)
+            else:
+                ordered_chain = [active_model] + [m for m in model_chain if m != active_model]
+
+            batch_label = (
+                f"استكمال الخلفية (الدفعة {batch_num})"
+                if is_backfill
+                else f"الدفعة {batch_num}"
+            )
+
+            highest_idx = -1
+            for seq, trans_lines, used_model in stream_ndjson_with_patience(
+                client,
+                ordered_chain,
+                exhausted_models,
+                messages,
+                reporter=reporter,
+                batch_label=batch_label,
+                fast_first_batch=was_fast_batch,
+                cooldown_models=cooldown_models,
+                expected_ids=expected_ids,
+                glossary_sink=glossary if enable_glossary else None,
+            ):
+                active_model = used_model
+                idx = seq_to_idx.get(seq)
+                if idx is None or idx in staged:
+                    continue
+                src = window[idx]
+                tr_cue = DialogueCue(src.seq, src.time_line, trans_lines, src.pos_tag)
+                staged[idx] = tr_cue
+                completed_map[src.seq] = tr_cue
+                if idx > highest_idx:
+                    highest_idx = idx
+
+                first_ever_cue = not wrote_any_llm
+                wrote_any_llm = True
+                unflushed_cues += 1
+                _flush_output_to_disk(force=first_ever_cue)
+
+                status_prefix = "جاري استكمال الأجزاء السابقة" if is_backfill else "جاري البث اللحظي"
+                reporter.write(
+                    phase="streaming",
+                    status_ar=f"{status_prefix} ({len(completed_map)}/{total_cues} سطر)",
+                    last_seq=src.seq,
+                    last_ts=src.time_bounds_ms,
+                    active_model=active_model,
+                    done_count=len(completed_map),
+                    total_count=total_cues,
+                )
+
+            if highest_idx >= 0:
+                missing = [i for i in range(0, highest_idx + 1) if i not in staged]
+                if missing:
+                    _flush_output_to_disk(force=True)
+                    patch_chain = [active_model] + [m for m in model_chain if m != active_model]
+                    patch_missing_interior_cues(
+                        client=client,
+                        model_chain=patch_chain,
+                        exhausted_models=exhausted_models,
+                        system_prompt=system_prompt,
+                        batch_meta=cfg.batch_metadata,
+                        batch_cleaned=cleaned_window,
+                        batch_raw=window,
+                        staged=staged,
+                        missing_indices=missing,
+                        reporter=reporter,
+                        cooldown_models=cooldown_models,
+                        glossary=glossary if enable_glossary else None,
+                        fallback_seqs_out=fallback_seqs,
+                    )
+                    for i in missing:
+                        if i in staged:
+                            completed_map[window[i].seq] = staged[i]
+                            wrote_any_llm = True
+                            unflushed_cues += 1
+
+            _flush_output_to_disk(force=True)
+            if enable_glossary and len(glossary) != glossary_before_len:
+                save_glossary(glossary_path, glossary)
+
+            logging.info(
+                "Batch #%d (%s) flushed %d/%d batch cues (%d/%d total)",
+                batch_num,
+                "backfill" if is_backfill else "forward",
+                len(staged),
+                len(window),
+                len(completed_map),
+                total_cues,
+            )
+    finally:
+        if wrote_any_llm and completed_map:
+            try:
+                _flush_output_to_disk(force=True)
+            except Exception:
+                pass
+        else:
+            partial_marker.unlink(missing_ok=True)
+            if not preexisting_unmarked_file:
+                try:
+                    if out_path.is_file() and out_path.stat().st_size == 0:
+                        out_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    if not wrote_any_llm:
         raise RuntimeError("لم يتم العثور على أي أسطر حوارية قابلة للترجمة في المسار المحدد.")
 
+    if enable_glossary and glossary:
+        save_glossary(glossary_path, glossary)
+
     partial_marker.unlink(missing_ok=True)
-    fb_count = stats.get("untranslated_fallback_count", 0)
+    fb_count = len(fallback_seqs)
     if fb_count > 0:
         done_msg = f"اكتملت الترجمة ({fb_count} سطر بقي بنصه الأصلي للحفاظ على التزامن)"
     else:
         done_msg = "اكتملت ترجمة الحوار الصافي بالكامل ✓"
+    last_cue = all_cues[-1]
     write_ipc_atomic(
         ipc_path,
         {
-            "last_seq": reporter.last_seq,
-            "last_timestamp_millis": list(reporter.last_ts),
+            "last_seq": last_cue.seq,
+            "last_timestamp_millis": list(last_cue.time_bounds_ms),
             "phase": "done",
             "status_ar": done_msg,
-            "active_model": reporter.active_model,
+            "active_model": active_model,
             "wait_remaining": 0,
             "untranslated_fallback_count": fb_count,
+            "done_count": len(completed_map),
+            "total_count": total_cues,
         },
     )
 
 
 def main() -> None:
     configure_utf8_stdio()
-    logging.basicConfig(level=logging.INFO, format="[mpv-live-subtrans] %(levelname)s: %(message)s")
+    root_redactor = SecretRedactingFilter()
+    stderr_handler = logging.StreamHandler()
+    stderr_handler.addFilter(root_redactor)
+    stderr_handler.setFormatter(
+        RedactingFormatter("[mpv-live-subtrans] %(levelname)s: %(message)s", redactor=root_redactor)
+    )
+    logging.basicConfig(level=logging.INFO, handlers=[stderr_handler])
     cfg = parse_cli_config()
     if cfg.key_file:
         cfg.resolved_key_override = consume_key_file(cfg.key_file)
+    root_redactor.explicit_secret = cfg.resolved_key_override
     redactor = attach_debug_file_logger(cfg.debug_log, explicit_secret=cfg.resolved_key_override)
 
     ipc_path = Path(cfg.ipc_path)
@@ -2202,9 +3569,11 @@ def main() -> None:
                 cfg.model,
                 cfg.conf_path,
                 explicit_key=cfg.resolved_key_override,
+                api_key_file=cfg.api_key_file,
             )
             if key:
                 explicit_secret = key
+            root_redactor.explicit_secret = explicit_secret
             if redactor is not None:
                 redactor.explicit_secret = explicit_secret
         except Exception:

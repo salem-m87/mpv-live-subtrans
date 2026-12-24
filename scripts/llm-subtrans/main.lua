@@ -1,20 +1,23 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
+-- Version: 2.0.0
 -- License: MIT
 --
--- Key features:
---   1. Pure-Dialogue Track Scoring & SDH Filter: prefers clean dialogue tracks over SDH/CC and PGS,
---      and strips `[sighs]`, `(whispers)`, speaker prefixes, and music cues while keeping exact sync.
---   2. Smart Checkpoint & Resume: detects interrupted `.partial` runs and resumes from the exact stopped cue.
---   3. Live IPC OSD & Optional uosc Integration: displays real-time progress, cooldown countdowns,
---      thinking indicators, and model fallback notices without freezing playback.
---   4. Portable Out-of-the-Box Setup: built-in shortcuts (`Ctrl+t`, `Alt+t`, `Ctrl+Shift+t`), cross-platform
---      Python/uv resolution, read-only directory fallback, Windows UTF-8 safety, and multi-provider detection.
+-- Key v2.0 features:
+--   1. Seek-Aware Live Priority: passes current `time-pos` and live `seek` signals to `subtrans.py`
+--      so subtitles appear immediately at the current scene and backfill earlier scenes automatically.
+--   2. Native ASS/SSA Auto Mode (`output_format=auto`): preserves anime styles, layers, vector signs,
+--      and `\pos`/`\move` positioning automatically when translating `.ass`/`.ssa` sources.
+--   3. Automatic Folder-Scoped Series Glossary (`glossary_scope=folder`): keeps character names and
+--      grammatical gender consistent across episodes in the same folder with zero extra API calls.
+--   4. Multilingual ISO 639-1/2 Track Scoring, Per-Run IPC Isolation, Pure-Dialogue SDH Filter,
+--      Smart Sparse Resume, Live OSD, and Optional Load-Order-Safe uosc Integration.
 
 local mp = require("mp")
 local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
+local VERSION = "2.0.0"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -22,10 +25,21 @@ local GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1bet
 local GEMINI_DEFAULT_MODEL = "gemini-3-flash-preview"
 local GEMINI_DEFAULT_FALLBACKS = "gemini-3-flash-preview,gemini-4-helium,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-4-hydrogen"
 
+local ENV_KEY_PRECEDENCE = {
+    "LLM_SUBTRANS_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GROQ_API_KEY",
+}
+
 local options = {
     dest_lang = "Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)",
     target_lang_code = "",
     api_key = "",
+    api_key_file = "",
     model = "",
     fallback_models = "",
     base_url = "",
@@ -33,10 +47,13 @@ local options = {
     ffmpeg_bin = "",
     batch_size = 120,
     first_batch_size = 20,
+    output_format = "auto",
     output_dir = "~~/cache/llm_subtrans_subtitles",
     save_next_to_video = true,
     strip_sdh = true,
     polish_arabic = true,
+    glossary_scope = "folder",
+    ass_arabic_font = "",
     extra_prompt = "",
     skip_env_check = false,
     debug_log = false,
@@ -59,6 +76,27 @@ local MODEL_META = {
     ["llama-3.3-70b-versatile"]       = { label = "Llama 3.3 70B", hint = "Groq فائق السرعة" },
 }
 
+local TARGET_LANG_SPECS = {
+    { code = "ar", iso = { "ar", "ara", "arabic" }, label = "العربية", patterns = { "arabic", "عرب", "فصحى" } },
+    { code = "en", iso = { "en", "eng", "english" }, label = "English", patterns = { "english" } },
+    { code = "es", iso = { "es", "spa", "spanish" }, label = "Español", patterns = { "spanish", "español", "espanol", "castellano" } },
+    { code = "fr", iso = { "fr", "fre", "fra", "french" }, label = "Français", patterns = { "french", "français", "francais" } },
+    { code = "de", iso = { "de", "ger", "deu", "german" }, label = "Deutsch", patterns = { "german", "deutsch" } },
+    { code = "tr", iso = { "tr", "tur", "turkish" }, label = "Türkçe", patterns = { "turkish", "türkçe", "turkce" } },
+    { code = "ru", iso = { "ru", "rus", "russian" }, label = "Русский", patterns = { "russian", "русский" } },
+    { code = "pt", iso = { "pt", "por", "portuguese" }, label = "Português", patterns = { "portuguese", "português", "portugues" } },
+    { code = "it", iso = { "it", "ita", "italian" }, label = "Italiano", patterns = { "italian", "italiano" } },
+    { code = "ja", iso = { "ja", "jpn", "japanese" }, label = "日本語", patterns = { "japanese", "日本語" } },
+    { code = "ko", iso = { "ko", "kor", "korean" }, label = "한국어", patterns = { "korean", "한국어" } },
+    { code = "zh", iso = { "zh", "chi", "zho", "cmn", "chinese" }, label = "中文", patterns = { "chinese", "mandarin", "中文" } },
+    { code = "fa", iso = { "fa", "per", "fas", "persian", "farsi" }, label = "فارسی", patterns = { "persian", "farsi", "فارس" } },
+    { code = "hi", iso = { "hi", "hin", "hindi" }, label = "हिन्दी", patterns = { "hindi", "हिन्दी" } },
+    { code = "id", iso = { "id", "ind", "indonesian" }, label = "Bahasa Indonesia", patterns = { "indonesian", "bahasa indonesia" } },
+    { code = "nl", iso = { "nl", "dut", "nld", "dutch" }, label = "Nederlands", patterns = { "dutch", "nederlands" } },
+    { code = "pl", iso = { "pl", "pol", "polish" }, label = "Polski", patterns = { "polish", "polski" } },
+    { code = "uk", iso = { "uk", "ukr", "ukrainian" }, label = "Українська", patterns = { "ukrainian", "українська" } },
+}
+
 local IMAGE_SUB_CODECS = {
     hdmv_pgs_subtitle = true,
     pgssub = true,
@@ -76,7 +114,9 @@ local SUPPORTED_EXT_SUBS = {
     vtt = true,
     sub = true,
     smi = true,
+    sami = true,
     ttml = true,
+    dfxp = true,
 }
 
 local SUPPORTED_HTTP_SUB_CODECS = {
@@ -139,6 +179,13 @@ local function clean_secret(s)
     local v = trim(s)
     v = v:gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
     return trim(v)
+end
+
+local function strip_utf8_bom(s)
+    if s and s:sub(1, 3) == "\239\187\191" then
+        return s:sub(4)
+    end
+    return s or ""
 end
 
 local function escape_ass_text(s)
@@ -262,54 +309,75 @@ local function is_dir_writable(dir_path)
     return false
 end
 
+local function read_key_from_file(path_opt)
+    local raw_p = trim(path_opt)
+    if raw_p == "" then return "" end
+    local expanded = mp.command_native({ "expand-path", raw_p }) or raw_p
+    local f = io.open(expanded, "rb")
+    if not f then return "" end
+    local content = strip_utf8_bom(f:read("*a") or "")
+    f:close()
+    return clean_secret(content)
+end
+
 -- ---------------------------------------------------------------------------
--- Language & Provider Auto-Detection
+-- Language & Provider Auto-Detection (ISO 639-1 / ISO 639-2 / English & Native)
 -- ---------------------------------------------------------------------------
 
-local function infer_target_lang_info()
+local function infer_target_lang_spec()
     local explicit = trim(options.target_lang_code):lower()
     local d = (options.dest_lang or ""):lower()
-    local map = {
-        { code = "ar", label = "العربية", patterns = { "arabic", "عرب", "فصحى" } },
-        { code = "en", label = "English", patterns = { "english" } },
-        { code = "es", label = "Español", patterns = { "spanish", "español", "espanol" } },
-        { code = "fr", label = "Français", patterns = { "french", "français", "francais" } },
-        { code = "de", label = "Deutsch", patterns = { "german", "deutsch" } },
-        { code = "tr", label = "Türkçe", patterns = { "turkish", "türkçe", "turkce" } },
-        { code = "ru", label = "Русский", patterns = { "russian" } },
-        { code = "pt", label = "Português", patterns = { "portuguese", "português" } },
-        { code = "it", label = "Italiano", patterns = { "italian", "italiano" } },
-        { code = "ja", label = "日本語", patterns = { "japanese" } },
-        { code = "ko", label = "한국어", patterns = { "korean" } },
-        { code = "zh", label = "中文", patterns = { "chinese", "mandarin" } },
-        { code = "fa", label = "فارسی", patterns = { "persian", "farsi", "فارس" } },
-    }
+
     if explicit ~= "" then
-        for _, entry in ipairs(map) do
+        for _, entry in ipairs(TARGET_LANG_SPECS) do
             if entry.code == explicit then
-                return entry.code, entry.label
+                return entry
+            end
+            for _, iso_c in ipairs(entry.iso) do
+                if iso_c == explicit then
+                    return entry
+                end
             end
         end
-        return explicit, explicit:upper()
+        return {
+            code = explicit,
+            iso = { explicit },
+            label = explicit:upper(),
+            patterns = { explicit },
+        }
     end
-    for _, entry in ipairs(map) do
+
+    for _, entry in ipairs(TARGET_LANG_SPECS) do
         for _, pat in ipairs(entry.patterns) do
             if d:find(pat, 1, true) then
-                return entry.code, entry.label
+                return entry
             end
         end
     end
-    return "ar", "العربية"
+    return TARGET_LANG_SPECS[1]
+end
+
+local function infer_target_lang_info()
+    local spec = infer_target_lang_spec()
+    return spec.code, spec.label
 end
 
 local function is_local_endpoint(url)
-    local u = (url or ""):lower()
-    return u:match("^https?://localhost[:/]") ~= nil
-        or u:match("^https?://localhost$") ~= nil
-        or u:match("^https?://127%.0%.0%.1[:/]") ~= nil
-        or u:match("^https?://127%.0%.0%.1$") ~= nil
-        or u:match("^https?://%[::1%][:/]") ~= nil
-        or u:match("^https?://[^/]+%.local[:/]") ~= nil
+    local u = trim(url or ""):lower()
+    if u == "" then return false end
+    local authority = u:match("^https?://([^/%?#]+)")
+    if not authority then return false end
+    local host
+    if authority:sub(1, 1) == "[" then
+        host = authority:match("^%[([^%]]+)%]") or ""
+    else
+        host = authority:match("^([^:]+)") or authority
+    end
+    return host == "localhost"
+        or host == "127.0.0.1"
+        or host == "0.0.0.0"
+        or host == "::1"
+        or host:match("%.local$") ~= nil
 end
 
 local function lookup_env_var(target_name)
@@ -332,18 +400,12 @@ end
 
 local function resolve_api_key_and_provider()
     local key = clean_secret(options.api_key)
+    if key == "" then
+        key = read_key_from_file(options.api_key_file)
+    end
     local matched_env = ""
     if key == "" then
-        local env_order = {
-            "LLM_SUBTRANS_API_KEY",
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "OPENAI_API_KEY",
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "GROQ_API_KEY",
-        }
-        for _, name in ipairs(env_order) do
+        for _, name in ipairs(ENV_KEY_PRECEDENCE) do
             local val = lookup_env_var(name)
             if val ~= "" then
                 key = val
@@ -496,6 +558,31 @@ end
 -- Cross-Platform Python / uv & Environment Resolution
 -- ---------------------------------------------------------------------------
 
+local function parse_python_dir_version(dir_name)
+    local digits = tostring(dir_name or ""):match("[Pp]ython(%d+)")
+    if not digits or #digits < 2 then
+        return 0, 0
+    end
+    local major = tonumber(digits:sub(1, 1)) or 0
+    local minor = tonumber(digits:sub(2)) or 0
+    return major, minor
+end
+
+local function sort_python_dirs_desc(entries)
+    table.sort(entries, function(a, b)
+        local maj_a, min_a = parse_python_dir_version(a)
+        local maj_b, min_b = parse_python_dir_version(b)
+        if maj_a ~= maj_b then
+            return maj_a > maj_b
+        end
+        if min_a ~= min_b then
+            return min_a > min_b
+        end
+        return tostring(a) > tostring(b)
+    end)
+    return entries
+end
+
 local function probe_python_candidate(bin)
     if not bin or bin == "" then
         return nil
@@ -559,7 +646,7 @@ local function build_python_candidates()
             local py_root = utils.join_path(local_app, "Programs\\Python")
             local entries = utils.readdir(py_root, "dirs")
             if entries then
-                table.sort(entries, function(a, b) return a > b end)
+                sort_python_dirs_desc(entries)
                 for _, d in ipairs(entries) do
                     local exe = utils.join_path(utils.join_path(py_root, d), "python.exe")
                     if file_exists(exe) then add(exe) end
@@ -632,32 +719,56 @@ local function get_python_exec_args()
     return nil
 end
 
--- Note: `api_key` is read directly by `subtrans.py` via `--conf-path` or inherited OS env vars,
--- so `env` is intentionally omitted from `subprocess` calls to prevent mpv `--log-file` leaks.
-
 -- ---------------------------------------------------------------------------
--- Track Discovery (Prefers Clean Dialogue Over SDH + PGS Protection)
+-- Track Discovery (Multilingual ISO 639-1/2 + Clean Dialogue Scoring + PGS Guard)
 -- ---------------------------------------------------------------------------
 
 local function is_target_lang_track(tr)
-    local lang_code, lang_label = infer_target_lang_info()
-    local l = (tr.lang or ""):lower()
+    local spec = infer_target_lang_spec()
+    local l = trim(tr.lang or ""):lower()
     local t = (tr.title or ""):lower()
     local fn = (tr["external-filename"] or ""):lower()
 
-    if l == lang_code then return true end
-    if lang_code == "ar" then
-        if l == "ara" or l == "arabic" then return true end
-        if t:find("arabic", 1, true) or t:find("العربية", 1, true) then return true end
-        if fn:match("%.ar%.srt$") or fn:match("%.ara%.srt$") then return true end
+    for _, iso_c in ipairs(spec.iso) do
+        if l == iso_c or l:match("^" .. escape_lua_pattern(iso_c) .. "[%-_]") then
+            return true
+        end
+        local esc = escape_lua_pattern(iso_c)
+        if fn:match("%." .. esc .. "%.srt$") or fn:match("%." .. esc .. "%.ass$") or fn:match("%." .. esc .. "%.ssa$") then
+            return true
+        end
     end
-    if t:find(lang_label:lower(), 1, true) then return true end
-    if fn:match("%." .. escape_lua_pattern(lang_code) .. "%.srt$") then return true end
+
+    for _, pat in ipairs(spec.patterns) do
+        local pat_low = pat:lower()
+        if pat_low:match("^[a-z]+$") then
+            if t:match("%f[%a]" .. escape_lua_pattern(pat_low) .. "%f[%A]") then
+                return true
+            end
+        elseif t:find(pat_low, 1, true) then
+            return true
+        end
+    end
     return false
 end
 
 local function is_image_sub(tr)
     return IMAGE_SUB_CODECS[(tr.codec or ""):lower()] == true
+end
+
+local function is_ass_source_track(tr)
+    if not tr then return false end
+    local codec = (tr.codec or ""):lower()
+    if codec == "ass" or codec == "ssa" then
+        return true
+    end
+    if tr.external and tr["external-filename"] then
+        local fn = (tr["external-filename"]:match("^[^?#]+") or tr["external-filename"]):lower()
+        if fn:match("%.ass$") or fn:match("%.ssa$") then
+            return true
+        end
+    end
+    return false
 end
 
 local function is_english_track(tr)
@@ -807,35 +918,75 @@ local function select_source_sub_track(preferred_sid)
     return nil, "لم يتم العثور على مسار ترجمة نصي مناسب للترجمة منه"
 end
 
-local function compute_target_paths()
+local function resolve_effective_output_format(sub_track)
+    local fmt = trim(options.output_format):lower()
+    if fmt == "ass" then
+        return "ass"
+    elseif fmt == "srt" then
+        return "srt"
+    end
+    -- `auto` mode: output native `.ass` when source track is ASS/SSA, else `.srt`
+    if sub_track and is_ass_source_track(sub_track) then
+        return "ass"
+    end
+    return "srt"
+end
+
+local function compute_target_paths(sub_track, run_id)
     local cache_dir = mp.command_native({ "expand-path", options.output_dir })
     local base_no_ext = mp.get_property("filename/no-ext") or "translated"
     local safe_base = base_no_ext:gsub('[<>:"/\\|?*]', "_")
     local lang_code, _ = infer_target_lang_info()
-    local ext_suffix = "." .. lang_code .. ".srt"
+
+    local effective_track = sub_track
+    if effective_track == nil then
+        effective_track = select_source_sub_track(nil)
+    end
+    local out_fmt = resolve_effective_output_format(effective_track)
+    local ext_suffix = "." .. lang_code .. "." .. out_fmt
 
     local raw_video_path = mp.get_property("path") or ""
     local resolved_video = resolve_local_path(raw_video_path)
     local path_hash = short_hash(normalize_path_for_compare(resolved_video ~= "" and resolved_video or base_no_ext))
 
     local cache_stem = "." .. safe_base .. "." .. path_hash
-    local ipc_path = utils.join_path(cache_dir, cache_stem .. ".progress")
-    local partial_path = utils.join_path(cache_dir, cache_stem .. ".partial")
+    local run_tag = run_id and (".run_" .. tostring(run_id)) or ""
+    local ipc_path = utils.join_path(cache_dir, cache_stem .. run_tag .. ".progress")
+    local partial_path = utils.join_path(cache_dir, cache_stem .. "." .. out_fmt .. ".partial")
 
-    local srt_path
+    local out_path
     if options.save_next_to_video and resolved_video ~= "" and not is_url(resolved_video) then
         local dir, _ = utils.split_path(resolved_video)
-        local candidate_srt = utils.join_path(dir, base_no_ext .. ext_suffix)
-        if file_exists(candidate_srt) or is_dir_writable(dir) then
-            srt_path = candidate_srt
+        local candidate_out = utils.join_path(dir, base_no_ext .. ext_suffix)
+        if file_exists(candidate_out) or is_dir_writable(dir) then
+            out_path = candidate_out
         else
             msg.warn("Video directory is read-only; saving translated subtitle in cache:", cache_dir)
-            srt_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
+            out_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
         end
     else
-        srt_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
+        out_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
     end
-    return srt_path, ipc_path, partial_path
+
+    -- When checking without an active source track, also recognize an existing `.ass` or `.srt` translation
+    if sub_track == nil and trim(options.output_format):lower() == "auto" and not file_exists(out_path) then
+        local alt_fmt = (out_fmt == "srt") and "ass" or "srt"
+        local alt_suffix = "." .. lang_code .. "." .. alt_fmt
+        local alt_partial = utils.join_path(cache_dir, cache_stem .. "." .. alt_fmt .. ".partial")
+        if options.save_next_to_video and resolved_video ~= "" and not is_url(resolved_video) then
+            local dir, _ = utils.split_path(resolved_video)
+            local alt_candidate = utils.join_path(dir, base_no_ext .. alt_suffix)
+            if file_exists(alt_candidate) then
+                return alt_candidate, ipc_path, alt_partial, alt_fmt
+            end
+        end
+        local alt_cached = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. alt_suffix)
+        if file_exists(alt_cached) then
+            return alt_cached, ipc_path, alt_partial, alt_fmt
+        end
+    end
+
+    return out_path, ipc_path, partial_path, out_fmt
 end
 
 local function find_loaded_track_by_file(filepath)
@@ -858,30 +1009,63 @@ local function write_cancel_signal(ipc_path)
     end
 end
 
+local function write_seek_signal(ipc_path, pos_ms)
+    if not ipc_path or ipc_path == "" then return end
+    local tmp = ipc_path .. ".seek.tmp"
+    local dst = ipc_path .. ".seek"
+    local f = io.open(tmp, "wb")
+    if not f then return end
+    f:write(tostring(math.max(0, math.floor(pos_ms or 0))))
+    f:close()
+    os.remove(dst)
+    os.rename(tmp, dst)
+end
+
 local function cleanup_ipc_files(ipc_path)
     if not ipc_path or ipc_path == "" then return end
     os.remove(ipc_path)
     os.remove(ipc_path .. ".tmp")
     os.remove(ipc_path .. ".cancel")
     os.remove(ipc_path .. ".key")
+    os.remove(ipc_path .. ".seek")
+    os.remove(ipc_path .. ".seek.tmp")
+end
+
+local function sweep_stale_run_ipc_files(cache_dir, keep_ipc_path)
+    if not cache_dir or cache_dir == "" or not dir_exists(cache_dir) then return end
+    local files = utils.readdir(cache_dir, "files")
+    if not files then return end
+    local keep_norm = keep_ipc_path and normalize_path_for_compare(keep_ipc_path) or ""
+    for _, name in ipairs(files) do
+        if name:match("%.run_%d+%.progress") then
+            local full = utils.join_path(cache_dir, name)
+            local full_norm = normalize_path_for_compare(full)
+            if keep_norm == "" or (full_norm ~= keep_norm and not full_norm:find(keep_norm .. ".", 1, true)) then
+                os.remove(full)
+            end
+        end
+    end
 end
 
 local function read_conf_api_key(conf_path)
     if not conf_path or conf_path == "" then return "" end
     local f = io.open(conf_path, "rb")
     if not f then return "" end
-    local content = f:read("*a") or ""
+    local content = strip_utf8_bom(f:read("*a") or "")
     f:close()
-    -- Strip UTF-8 BOM if present so key comparison matches Python's utf-8-sig
-    if content:sub(1, 3) == "\239\187\191" then
-        content = content:sub(4)
-    end
     for line in content:gmatch("[^\r\n]+") do
         local trimmed = trim(line)
         if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
             local k, v = trimmed:match("^([^=]+)=(.*)$")
-            if k and trim(k):lower() == "api_key" then
-                return clean_secret(v)
+            if k then
+                local key_low = trim(k):lower()
+                if key_low == "api_key" then
+                    local cleaned = clean_secret(v)
+                    if cleaned ~= "" then return cleaned end
+                elseif key_low == "api_key_file" then
+                    local from_f = read_key_from_file(clean_secret(v))
+                    if from_f ~= "" then return from_f end
+                end
             end
         end
     end
@@ -889,7 +1073,7 @@ local function read_conf_api_key(conf_path)
 end
 
 -- ---------------------------------------------------------------------------
--- uosc Button & Menu Integration (Optional — Degrades Cleanly Without uosc)
+-- uosc Button & Menu Integration (Load-Order Independent & Clean Without uosc)
 -- ---------------------------------------------------------------------------
 
 local update_uosc_menu -- forward declaration
@@ -922,7 +1106,7 @@ local function update_uosc_button()
 end
 
 -- ---------------------------------------------------------------------------
--- Main Streaming Translation Controller (with Smart Resume & Live IPC Status)
+-- Main Streaming Translation Controller (Seek-Aware + Smart Resume + Live IPC)
 -- ---------------------------------------------------------------------------
 
 local function cancel_active_translation()
@@ -962,49 +1146,68 @@ local function llm_subtrans_translate(opts_override)
     local track_display_title = lang_label .. " (" .. active_cfg.provider .. " AI)"
 
     local video_url = resolve_local_path(raw_video_path)
-    local srt_path, ipc_path, partial_path = compute_target_paths()
-    local is_incomplete_partial = file_exists(srt_path) and file_exists(partial_path)
+    local pre_track = select_source_sub_track(opts_override.preferred_sid)
+    local pre_out_path, _, pre_partial_path = compute_target_paths(pre_track, nil)
+    -- Also check legacy v1 `.partial` filename so upgrading mid-movie resumes smoothly
+    local legacy_partial_path = pre_partial_path:gsub("%.[a-z]+%.partial$", ".partial")
+    local is_incomplete_partial = file_exists(pre_out_path) and (file_exists(pre_partial_path) or file_exists(legacy_partial_path))
     local force_restart = opts_override.force_restart == true
 
-    if not force_restart and not opts_override.resume and file_exists(srt_path) and not is_incomplete_partial then
-        local loaded_id = find_loaded_track_by_file(srt_path)
-        local cur_sid = tonumber(mp.get_property("sid"))
-        if not loaded_id then
-            mp.commandv("sub-add", srt_path, "select", track_display_title, lang_code)
-            active_translated_path = srt_path
-            update_uosc_button()
-            osd_ar("تم تفعيل الترجمة المكتملة مسبقاً ✓", 3.5)
-            return
-        elseif cur_sid ~= loaded_id then
-            mp.set_property_number("sid", loaded_id)
-            active_translated_path = srt_path
-            update_uosc_button()
-            osd_ar("تم التبديل إلى الترجمة المحفوظة ✓", 3.5)
-            return
+    if not force_restart and not opts_override.resume and file_exists(pre_out_path) and not is_incomplete_partial then
+        -- Make sure the pre-existing file isn't the exact external source track we're translating FROM!
+        local same_as_source = false
+        if pre_track and pre_track.external and pre_track["external-filename"] then
+            local ext_p = resolve_local_path(pre_track["external-filename"])
+            if not is_url(ext_p) and normalize_path_for_compare(ext_p) == normalize_path_for_compare(pre_out_path) then
+                same_as_source = true
+            end
         end
 
-        local now = mp.get_time()
-        if now > retranslate_confirm_until then
-            retranslate_confirm_until = now + 4.5
-            local m = get_model_info(options.model)
-            osd_ar(
-                "الترجمة مكتملة ومفعّلة — اضغط Ctrl+t مجدداً خلال 4 ثوانٍ لإعادة ترجمتها من الصفر عبر " .. m.label,
-                4.5
-            )
-            return
+        if not same_as_source then
+            local loaded_id = find_loaded_track_by_file(pre_out_path)
+            local cur_sid = tonumber(mp.get_property("sid"))
+            if not loaded_id then
+                mp.commandv("sub-add", pre_out_path, "select", track_display_title, lang_code)
+                active_translated_path = pre_out_path
+                update_uosc_button()
+                osd_ar("تم تفعيل الترجمة المكتملة مسبقاً ✓", 3.5)
+                return
+            elseif cur_sid ~= loaded_id then
+                mp.set_property_number("sid", loaded_id)
+                active_translated_path = pre_out_path
+                update_uosc_button()
+                osd_ar("تم التبديل إلى الترجمة المحفوظة ✓", 3.5)
+                return
+            end
+
+            local now = mp.get_time()
+            if now > retranslate_confirm_until then
+                retranslate_confirm_until = now + 4.0
+                local m = get_model_info(options.model)
+                osd_ar(
+                    "الترجمة مكتملة ومفعّلة — اضغط Ctrl+t مجدداً خلال 4 ثوانٍ لإعادة ترجمتها من الصفر عبر " .. m.label,
+                    4.0
+                )
+                return
+            end
+            retranslate_confirm_until = 0
+            force_restart = true
         end
-        retranslate_confirm_until = 0
-        force_restart = true
     end
 
     active_run_id = active_run_id + 1
     local my_run_id = active_run_id
 
+    local sub_track, note_or_err = select_source_sub_track(opts_override.preferred_sid)
+    local out_path, ipc_path, partial_path, out_fmt = compute_target_paths(sub_track, my_run_id)
+
     msg.info(
         string.format(
-            "Starting LLM subtitle stream translation (provider=%s, model=%s, force_restart=%s, resume=%s)",
+            "Starting LLM subtitle stream v%s (provider=%s, model=%s, format=%s, force_restart=%s, resume=%s)",
+            VERSION,
             active_cfg.provider,
             active_cfg.model,
+            out_fmt,
             tostring(force_restart),
             tostring(is_incomplete_partial)
         )
@@ -1039,9 +1242,9 @@ local function llm_subtrans_translate(opts_override)
     show(live_status_detail)
 
     local function finish_run(err_text, quiet)
+        cleanup_ipc_files(ipc_path)
         if my_run_id ~= active_run_id then
             ov:remove()
-            cleanup_ipc_files(ipc_path)
             return
         end
         if quiet then
@@ -1062,7 +1265,6 @@ local function llm_subtrans_translate(opts_override)
             active_timer:kill()
             active_timer = nil
         end
-        cleanup_ipc_files(ipc_path)
         update_uosc_button()
         update_uosc_menu()
     end
@@ -1078,7 +1280,6 @@ local function llm_subtrans_translate(opts_override)
         return finish_run("لم يتم العثور على Python 3.8+ (ثبّت Python أو حدّد python_bin في llm_subtrans.conf)")
     end
 
-    local sub_track, note_or_err = select_source_sub_track(opts_override.preferred_sid)
     if sub_track == nil then
         return finish_run(note_or_err or "لم يتم العثور على مسار ترجمة نصي")
     end
@@ -1099,6 +1300,11 @@ local function llm_subtrans_translate(opts_override)
                 return finish_run("صيغة الترجمة الشبكية غير مدعومة: " .. codec)
             end
         else
+            if normalize_path_for_compare(ext_sub_url) == normalize_path_for_compare(out_path) then
+                return finish_run(
+                    "لا يمكن حفظ الترجمة فوق ملف المصدر نفسه — اختر مسار مصدر مختلف أو غيّر لغة الهدف"
+                )
+            end
             local ext = (ext_sub_url:match("%.([^%.\\/]+)$") or ""):lower()
             if not SUPPORTED_EXT_SUBS[ext] then
                 return finish_run("صيغة ملف الترجمة الخارجي غير مدعومة: ." .. tostring(ext))
@@ -1117,6 +1323,11 @@ local function llm_subtrans_translate(opts_override)
         return finish_run("ملف subtrans.py غير موجود بجوار main.lua")
     end
 
+    local cache_dir = mp.command_native({ "expand-path", options.output_dir })
+    if cache_dir and cache_dir ~= "" then
+        ensure_directory(cache_dir)
+        sweep_stale_run_ipc_files(cache_dir, ipc_path)
+    end
     cleanup_ipc_files(ipc_path)
 
     local function read_ipc_json()
@@ -1132,10 +1343,17 @@ local function llm_subtrans_translate(opts_override)
         show(note_or_err)
     end
 
-    active_translated_path = srt_path
+    active_translated_path = out_path
     local ffmpeg_opt = trim(options.ffmpeg_bin)
     if ffmpeg_opt ~= "" then
         ffmpeg_opt = mp.command_native({ "expand-path", ffmpeg_opt }) or ffmpeg_opt
+    end
+
+    local cur_time_pos = tonumber(mp.get_property_native("time-pos")) or 0
+    local start_time_ms = math.max(0, math.floor(cur_time_pos * 1000))
+    local glossary_scope = trim(options.glossary_scope):lower()
+    if glossary_scope ~= "folder" and glossary_scope ~= "file" and glossary_scope ~= "off" then
+        glossary_scope = "folder"
     end
 
     local tail_args = {
@@ -1148,41 +1366,49 @@ local function llm_subtrans_translate(opts_override)
         "--subtitle-url", ext_sub_url,
         "--sub-track-id", tostring(sub_track._embedded_sub_idx >= 0 and sub_track._embedded_sub_idx or 0),
         "--ff-index", tostring(sub_track["ff-index"] or -1),
+        "--sub-codec", tostring(sub_track.codec or ""),
         "--batch-size", tostring(options.batch_size),
         "--first-batch-size", tostring(options.first_batch_size),
         "--dest-lang", options.dest_lang,
         "--extra-prompt", options.extra_prompt,
-        "--output-path", srt_path,
+        "--output-path", out_path,
+        "--output-format", out_fmt,
         "--ipc-path", ipc_path,
+        "--checkpoint-path", partial_path,
+        "--start-time-ms", tostring(start_time_ms),
+        "--glossary-scope", glossary_scope,
+        "--ass-arabic-font", trim(options.ass_arabic_font),
         "--strip-sdh", options.strip_sdh and "yes" or "no",
         "--polish-arabic", options.polish_arabic and "yes" or "no",
     }
     if force_restart then
         tail_args[#tail_args + 1] = "--force-restart"
     end
-    if options.debug_log then
-        local cache_dir = mp.command_native({ "expand-path", options.output_dir })
-        if cache_dir and cache_dir ~= "" then
-            tail_args[#tail_args + 1] = "--debug-log"
-            tail_args[#tail_args + 1] = utils.join_path(cache_dir, "subtrans.debug.log")
-        end
+    if options.debug_log and cache_dir and cache_dir ~= "" then
+        tail_args[#tail_args + 1] = "--debug-log"
+        tail_args[#tail_args + 1] = utils.join_path(cache_dir, "subtrans.debug.log")
     end
+
     local conf_path = mp.command_native({ "expand-path", "~~/script-opts/" .. CONF_NAME .. ".conf" })
     local conf_has_file = conf_path and file_exists(conf_path)
     if conf_has_file then
         tail_args[#tail_args + 1] = "--conf-path"
         tail_args[#tail_args + 1] = conf_path
     end
-    -- Support `--script-opts=llm_subtrans-api_key=...` safely without leaking into `args` or `env`
+
+    local key_file_opt = trim(options.api_key_file)
+    if key_file_opt ~= "" then
+        local expanded_kf = mp.command_native({ "expand-path", key_file_opt }) or key_file_opt
+        tail_args[#tail_args + 1] = "--api-key-file"
+        tail_args[#tail_args + 1] = expanded_kf
+    end
+
+    -- Fallback ephemeral `--key-file` if `options.api_key` differs from `.conf`
     local opt_key = clean_secret(options.api_key)
     if opt_key ~= "" then
         local conf_key = conf_has_file and read_conf_api_key(conf_path) or ""
         if opt_key ~= conf_key then
             local key_file_path = ipc_path .. ".key"
-            local cache_dir = mp.command_native({ "expand-path", options.output_dir })
-            if cache_dir and cache_dir ~= "" then
-                ensure_directory(cache_dir)
-            end
             local kf = io.open(key_file_path, "wb")
             if kf then
                 kf:write(opt_key)
@@ -1209,8 +1435,6 @@ local function llm_subtrans_translate(opts_override)
 
     msg.debug("Execute", utils.format_json(py_args))
 
-    -- Intentionally omit `env` so mpv never dumps `OPENAI_API_KEY` or OS env vars into `--log-file`.
-    -- `subtrans.py` reads `api_key` directly from `--conf-path` or inherits OS environment variables.
     py_handle = mp.command_native_async({
         name = "subprocess",
         args = py_args,
@@ -1240,14 +1464,17 @@ local function llm_subtrans_translate(opts_override)
             return finish_run("توقف المحرك (" .. tostring(result and result.status) .. ") " .. stderr_tail)
         end
 
-        local existing_id = find_loaded_track_by_file(srt_path)
+        -- Clean up any legacy v1 `.partial` marker if present on 100% completion
+        os.remove(legacy_partial_path)
+
+        local existing_id = find_loaded_track_by_file(out_path)
         if existing_id then
             if tonumber(mp.get_property("sid")) ~= existing_id then
                 mp.set_property_number("sid", existing_id)
             end
             mp.commandv("sub-reload", tostring(existing_id))
-        elseif file_exists(srt_path) then
-            mp.commandv("sub-add", srt_path, "select", track_display_title, lang_code)
+        elseif file_exists(out_path) then
+            mp.commandv("sub-add", out_path, "select", track_display_title, lang_code)
         end
         local final_state = read_ipc_json()
         local fb_count = final_state and tonumber(final_state["untranslated_fallback_count"]) or 0
@@ -1260,8 +1487,7 @@ local function llm_subtrans_translate(opts_override)
     end)
 
     local CHECK_INTERVAL_SECS = 1.0
-    local last_seq = 0
-    local last_reload_seq = 0
+    local last_reload_done = 0
 
     active_timer = mp.add_periodic_timer(CHECK_INTERVAL_SECS, function()
         if my_run_id ~= active_run_id then return end
@@ -1275,34 +1501,35 @@ local function llm_subtrans_translate(opts_override)
         end
 
         local cur_seq = tonumber(progress["last_seq"]) or 0
+        local done_count = tonumber(progress["done_count"]) or cur_seq
+        local total_count = tonumber(progress["total_count"]) or 0
         local phase = progress["phase"] or "streaming"
         local status_ar = progress["status_ar"] or ""
 
-        if cur_seq > last_seq then
-            last_seq = cur_seq
-        end
-
-        -- Activate track immediately on first cue; batch reloads every 4 cues during streaming,
-        -- and flush any pending lines immediately when entering cooldown/thinking/done!
-        if cur_seq > last_reload_seq then
-            local loaded_id = find_loaded_track_by_file(srt_path)
-            if not loaded_id and file_exists(srt_path) then
-                msg.info("Activating streamed translated subtitle:", srt_path)
-                mp.commandv("sub-add", srt_path, "select", track_display_title, lang_code)
-                last_reload_seq = cur_seq
-            elseif loaded_id and ((cur_seq - last_reload_seq >= 4) or phase ~= "streaming") then
+        -- Reload monotonically based on `done_count` so BOTH forward seek streaming AND background backfill reload live!
+        if done_count > last_reload_done then
+            local loaded_id = find_loaded_track_by_file(out_path)
+            if not loaded_id and file_exists(out_path) then
+                msg.info("Activating streamed translated subtitle:", out_path)
+                mp.commandv("sub-add", out_path, "select", track_display_title, lang_code)
+                last_reload_done = done_count
+            elseif loaded_id and ((done_count - last_reload_done >= 4) or phase ~= "streaming") then
                 mp.commandv("sub-reload", tostring(loaded_id))
-                last_reload_seq = cur_seq
+                last_reload_done = done_count
             end
         end
 
-        local total_sec = mp.get_property_native("duration/full", nil) or mp.get_property_native("duration", nil)
-        local ts_pair = progress["last_timestamp_millis"]
-        local pos_sec = (type(ts_pair) == "table" and ts_pair[2]) and (ts_pair[2] / 1000) or 0
-
         local pct_prefix = ""
-        if cur_seq > 0 then
-            if total_sec and total_sec > 0 then
+        if total_count > 0 and done_count > 0 then
+            local pct = math.min(99, math.max(1, math.floor((done_count / total_count) * 100)))
+            if phase == "done" then pct = 100 end
+            last_pct_str = string.format("%d%%", pct)
+            pct_prefix = last_pct_str .. " | "
+        elseif cur_seq > 0 then
+            local total_sec = mp.get_property_native("duration/full", nil) or mp.get_property_native("duration", nil)
+            local ts_pair = progress["last_timestamp_millis"]
+            local pos_sec = (type(ts_pair) == "table" and ts_pair[2]) and (ts_pair[2] / 1000) or 0
+            if total_sec and total_sec > 0 and pos_sec > 0 then
                 local pct = math.min(99, math.max(1, math.floor((pos_sec / total_sec) * 100)))
                 last_pct_str = string.format("%d%%", pct)
                 pct_prefix = last_pct_str .. " | "
@@ -1395,7 +1622,7 @@ local function cycle_verified_model()
 end
 
 -- ---------------------------------------------------------------------------
--- uosc Menu Builder & Callback
+-- uosc Menu Builder & Callback (Clean & Minimalist Layout)
 -- ---------------------------------------------------------------------------
 
 local function build_uosc_menu()
@@ -1414,14 +1641,16 @@ local function build_uosc_menu()
             value = { "action", "cancel" },
         }
     else
-        local srt_path, _, partial_path = compute_target_paths()
-        local has_srt = srt_path and file_exists(srt_path)
-        local is_partial = has_srt and partial_path and file_exists(partial_path)
         local tr = select_source_sub_track(nil)
+        local out_path, _, partial_path, out_fmt = compute_target_paths(tr, nil)
+        local legacy_partial = partial_path:gsub("%.[a-z]+%.partial$", ".partial")
+        local has_out = out_path and file_exists(out_path)
+        local is_partial = has_out and (file_exists(partial_path) or file_exists(legacy_partial))
+        local fmt_badge = (out_fmt == "ass") and "ASS" or "SRT"
 
         if is_partial then
             items[#items + 1] = {
-                title = "استئناف الترجمة المتوقفة من آخر سطر (Smart Resume)",
+                title = "استئناف الترجمة المتوقفة بذكاء (Smart Resume · " .. fmt_badge .. ")",
                 hint = tr and describe_track(tr) or "Ctrl+t",
                 icon = "play_circle_outline",
                 bold = true,
@@ -1436,13 +1665,13 @@ local function build_uosc_menu()
             }
         else
             items[#items + 1] = {
-                title = "ترجمة الحوار إلى " .. lang_label .. " (Streaming)",
+                title = "ترجمة الحوار إلى " .. lang_label .. " (Live " .. fmt_badge .. ")",
                 hint = tr and describe_track(tr) or "Ctrl+t",
                 icon = "auto_awesome",
                 bold = true,
                 value = { "action", "start" },
             }
-            if has_srt then
+            if has_out then
                 items[#items + 1] = {
                     title = "إعادة ترجمة الفيديو من الصفر (" .. m.label .. ")",
                     hint = "استبدال الترجمة المحفوظة",
@@ -1519,7 +1748,7 @@ local function build_uosc_menu()
 
     return {
         type = "llm_subtrans_menu",
-        title = "ترجمة الأفلام بالذكاء الاصطناعي (mpv-live-subtrans)",
+        title = "ترجمة الأفلام بالذكاء الاصطناعي (mpv-live-subtrans v" .. VERSION .. ")",
         footnote = "Ctrl+t بدء/استئناف/إيقاف  |  Alt+t الترجمة المزدوجة  |  Ctrl+Shift+t هذه القائمة",
         search_style = "disabled",
         callback = { SCRIPT_NAME, "uosc-callback" },
@@ -1572,19 +1801,40 @@ mp.register_script_message("uosc-callback", function(raw_json)
 end)
 
 -- ---------------------------------------------------------------------------
--- Lifecycle Hooks & Default Keybindings
+-- Lifecycle Hooks (Seek-Aware Live Priority, Load-Order-Safe uosc & Cleanup)
 -- ---------------------------------------------------------------------------
 
+local function activate_uosc_integration()
+    if not uosc_available then
+        uosc_available = true
+        update_uosc_button()
+    end
+end
+
 mp.register_script_message("uosc-version", function()
-    uosc_available = true
-    update_uosc_button()
+    activate_uosc_integration()
+end)
+
+mp.observe_property("user-data/uosc/version", "native", function(_, val)
+    if val ~= nil then
+        activate_uosc_integration()
+    end
+end)
+
+mp.register_event("seek", function()
+    if running and active_ipc_path then
+        local pos = tonumber(mp.get_property_native("time-pos"))
+        if pos and pos >= 0 then
+            write_seek_signal(active_ipc_path, pos * 1000)
+        end
+    end
 end)
 
 mp.register_event("file-loaded", function()
     source_sub_sid = nil
     retranslate_confirm_until = 0
-    local srt_path = compute_target_paths()
-    active_translated_path = (srt_path and file_exists(srt_path)) and srt_path or nil
+    local out_path = compute_target_paths(nil, nil)
+    active_translated_path = (out_path and file_exists(out_path)) and out_path or nil
     update_uosc_button()
 end)
 
@@ -1595,18 +1845,25 @@ mp.register_event("end-file", function()
             active_timer:kill()
             active_timer = nil
         end
-        if active_ipc_path then
-            write_cancel_signal(active_ipc_path)
-            active_ipc_path = nil
+        local stale_ipc = active_ipc_path
+        active_ipc_path = nil
+        if stale_ipc then
+            write_cancel_signal(stale_ipc)
         end
         if py_handle ~= nil then
             mp.abort_async_command(py_handle)
             py_handle = nil
         end
+        if stale_ipc then
+            mp.add_timeout(0.8, function()
+                cleanup_ipc_files(stale_ipc)
+            end)
+        end
         running = false
         last_pct_str = ""
         live_status_detail = ""
         update_uosc_button()
+        update_uosc_menu()
     end
 end)
 
@@ -1619,3 +1876,28 @@ mp.add_key_binding(nil, "subtrans_force", function() llm_subtrans_translate({ fo
 mp.add_key_binding("Alt+t", "dual_sub", toggle_dual_subtitles)
 mp.add_key_binding("Ctrl+T", "open_menu", open_uosc_menu)
 mp.add_key_binding(nil, "cycle_model", cycle_verified_model)
+
+if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
+    return {
+        VERSION = VERSION,
+        GEMINI_DEFAULT_BASE_URL = GEMINI_DEFAULT_BASE_URL,
+        GEMINI_DEFAULT_MODEL = GEMINI_DEFAULT_MODEL,
+        GEMINI_DEFAULT_FALLBACKS = GEMINI_DEFAULT_FALLBACKS,
+        ENV_KEY_PRECEDENCE = ENV_KEY_PRECEDENCE,
+        options = options,
+        infer_target_lang_spec = infer_target_lang_spec,
+        infer_target_lang_info = infer_target_lang_info,
+        is_target_lang_track = is_target_lang_track,
+        is_ass_source_track = is_ass_source_track,
+        resolve_effective_output_format = resolve_effective_output_format,
+        score_source_track = score_source_track,
+        select_source_sub_track = select_source_sub_track,
+        is_local_endpoint = is_local_endpoint,
+        resolve_api_key_and_provider = resolve_api_key_and_provider,
+        sort_python_dirs_desc = sort_python_dirs_desc,
+        read_conf_api_key = read_conf_api_key,
+        compute_target_paths = compute_target_paths,
+        cleanup_ipc_files = cleanup_ipc_files,
+        osd_ar = osd_ar,
+    }
+end

@@ -1,0 +1,325 @@
+-- Behavioral unit test suite for `scripts/llm-subtrans/main.lua`
+-- Compatible with standalone `lua5.1` / `lua5.2` / `lua5.3` / `luajit` AND `mpv --no-config --idle=once --script=tests/test_main_lua.lua`
+
+local running_inside_mpv = (package.loaded["mp"] ~= nil)
+local real_mp = running_inside_mpv and require("mp") or nil
+
+local mock_state = {
+    props = {
+        ["platform"] = "windows",
+        ["working-directory"] = "C:/Movies",
+        ["path"] = "C:/Movies/Anime/Episode01.mkv",
+        ["filename/no-ext"] = "Episode01",
+        ["sid"] = 1,
+        ["secondary-sid"] = "no",
+        ["time-pos"] = 0,
+    },
+    native_props = {
+        ["track-list"] = {},
+        ["current-tracks/sub"] = nil,
+        ["time-pos"] = 0,
+        ["duration"] = 1440,
+    },
+    env_list = {},
+    files = {},
+    dirs = {
+        ["C:/Movies/Anime"] = true,
+        ["C:/Cache"] = true,
+    },
+    last_osd = nil,
+    observed = {},
+    messages = {},
+    events = {},
+}
+
+local function norm_slash(p)
+    return tostring(p or ""):gsub("\\", "/")
+end
+
+local mock_utils = {
+    join_path = function(a, b)
+        if not a or a == "" then return b end
+        local clean_a = a:gsub("[/\\]+$", "")
+        local clean_b = b:gsub("^[/\\]+", "")
+        return clean_a .. "/" .. clean_b
+    end,
+    split_path = function(p)
+        local s = norm_slash(p)
+        local dir, name = s:match("^(.*)/([^/]*)$")
+        if not dir then return ".", s end
+        return dir, name
+    end,
+    file_info = function(path)
+        local np = norm_slash(path)
+        if mock_state.dirs[np] then
+            return { is_dir = true, is_file = false }
+        end
+        if mock_state.files[np] then
+            return { is_dir = false, is_file = true }
+        end
+        local f = io.open(path, "rb")
+        if f then
+            f:close()
+            return { is_dir = false, is_file = true }
+        end
+        return nil
+    end,
+    readdir = function()
+        return {}
+    end,
+    get_env_list = function()
+        return mock_state.env_list
+    end,
+    format_json = function()
+        return "{}"
+    end,
+    parse_json = function()
+        return nil
+    end,
+}
+
+local mock_msg = {
+    info = function() end,
+    warn = function() end,
+    error = function() end,
+    debug = function() end,
+}
+
+local mock_options = {
+    read_options = function() end,
+}
+
+local mock_mp = {
+    get_script_name = function() return "llm_subtrans" end,
+    get_script_directory = function() return "scripts/llm-subtrans" end,
+    get_property = function(k, def)
+        local v = mock_state.props[k]
+        if v == nil then return def end
+        return tostring(v)
+    end,
+    get_property_number = function(k, def)
+        local v = mock_state.props[k]
+        if v == nil then return def end
+        return tonumber(v) or def
+    end,
+    get_property_native = function(k, def)
+        local v = mock_state.native_props[k]
+        if v == nil then v = mock_state.props[k] end
+        if v == nil then return def end
+        return v
+    end,
+    set_property = function(k, v) mock_state.props[k] = v end,
+    set_property_number = function(k, v) mock_state.props[k] = tonumber(v) end,
+    osd_message = function(text, dur)
+        mock_state.last_osd = { text = text, duration = dur }
+    end,
+    command_native = function(cmd)
+        if type(cmd) == "table" and cmd[1] == "expand-path" then
+            local p = tostring(cmd[2] or "")
+            return (p:gsub("^~~/", "C:/Cache/"))
+        elseif type(cmd) == "table" and cmd[1] == "normalize-path" then
+            return norm_slash(cmd[2])
+        end
+        return { status = 0, stdout = "" }
+    end,
+    command_native_async = function() return {} end,
+    abort_async_command = function() end,
+    commandv = function() end,
+    create_osd_overlay = function()
+        return { data = "", update = function() end, remove = function() end }
+    end,
+    add_timeout = function() end,
+    add_periodic_timer = function()
+        return { kill = function() end }
+    end,
+    get_time = function() return 100.0 end,
+    register_script_message = function(name, fn) mock_state.messages[name] = fn end,
+    register_event = function(name, fn) mock_state.events[name] = fn end,
+    observe_property = function(name, _, fn) mock_state.observed[name] = fn end,
+    add_key_binding = function() end,
+}
+
+-- Resolve repository root relative to this test file
+local this_src = debug.getinfo(1, "S").source:gsub("^@", "")
+local repo_root = norm_slash(this_src):match("^(.*)/tests/test_main_lua%.lua$") or "."
+local main_lua_path = repo_root .. "/scripts/llm-subtrans/main.lua"
+
+-- Install mocks into package.loaded inside an isolated load environment
+local saved_loaded = {
+    mp = package.loaded["mp"],
+    ["mp.utils"] = package.loaded["mp.utils"],
+    ["mp.msg"] = package.loaded["mp.msg"],
+    ["mp.options"] = package.loaded["mp.options"],
+}
+
+package.loaded["mp"] = mock_mp
+package.loaded["mp.utils"] = mock_utils
+package.loaded["mp.msg"] = mock_msg
+package.loaded["mp.options"] = mock_options
+_G._MPV_SUBTRANS_EXPORT_TESTS = true
+
+local chunk, load_err = loadfile(main_lua_path)
+if not chunk then
+    io.stderr:write("FAILED to load main.lua: " .. tostring(load_err) .. "\n")
+    if running_inside_mpv then real_mp.commandv("quit", "1") else os.exit(1) end
+end
+
+local ok_exec, mod = pcall(chunk)
+_G._MPV_SUBTRANS_EXPORT_TESTS = nil
+for k, v in pairs(saved_loaded) do
+    package.loaded[k] = v
+end
+
+if not ok_exec or type(mod) ~= "table" then
+    io.stderr:write("FAILED to execute main.lua test export: " .. tostring(mod) .. "\n")
+    if running_inside_mpv then real_mp.commandv("quit", "1") else os.exit(1) end
+end
+
+local tests_run = 0
+local function assert_eq(actual, expected, label)
+    if actual ~= expected then
+        error(string.format("%s: expected %s, got %s", label or "assert_eq", tostring(expected), tostring(actual)), 2)
+    end
+end
+
+local function assert_true(cond, label)
+    if not cond then
+        error(string.format("%s: expected truthy value", label or "assert_true"), 2)
+    end
+end
+
+local function run_test(name, fn)
+    tests_run = tests_run + 1
+    local ok, err = pcall(fn)
+    if not ok then
+        io.stderr:write("[FAIL] " .. name .. ": " .. tostring(err) .. "\n")
+        if running_inside_mpv then
+            real_mp.commandv("quit", "1")
+        else
+            os.exit(1)
+        end
+    else
+        io.stdout:write("[PASS] " .. name .. "\n")
+    end
+end
+
+run_test("test_version_and_env_precedence", function()
+    assert_eq(mod.VERSION, "2.0.0", "VERSION")
+    assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
+    assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
+    assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
+    assert_eq(mod.ENV_KEY_PRECEDENCE[4], "OPENAI_API_KEY", "env[4]")
+    assert_eq(mod.ENV_KEY_PRECEDENCE[6], "DEEPSEEK_API_KEY", "env[6]")
+    assert_eq(mod.ENV_KEY_PRECEDENCE[7], "GROQ_API_KEY", "env[7]")
+end)
+
+run_test("test_multilingual_iso639_2_target_track_exclusion_H4", function()
+    -- Case 1: Target Spanish -> #1 [spa] must NOT be chosen; #2 [fra] must win!
+    mod.options.dest_lang = "Spanish"
+    mod.options.target_lang_code = ""
+    local tr_spa = { id = 1, type = "sub", lang = "spa", codec = "subrip", external = false }
+    local tr_fra = { id = 2, type = "sub", lang = "fra", codec = "subrip", external = false }
+    mock_state.native_props["track-list"] = { tr_spa, tr_fra }
+    mock_state.native_props["current-tracks/sub"] = tr_spa
+
+    assert_true(mod.is_target_lang_track(tr_spa), "spa must be recognized as Spanish target")
+    assert_true(not mod.is_target_lang_track(tr_fra), "fra must not be recognized as Spanish target")
+    local chosen = mod.select_source_sub_track(nil)
+    assert_true(chosen ~= nil, "must pick a source track")
+    assert_eq(chosen.id, 2, "must skip #1 [spa] and pick #2 [fra]")
+
+    -- Case 2: Target French -> #1 [fre] excluded, #2 [ger] chosen
+    mod.options.dest_lang = "French"
+    local tr_fre = { id = 1, type = "sub", lang = "fre", codec = "subrip", external = false }
+    local tr_ger = { id = 2, type = "sub", lang = "ger", codec = "subrip", external = false }
+    mock_state.native_props["track-list"] = { tr_fre, tr_ger }
+    mock_state.native_props["current-tracks/sub"] = tr_fre
+    local chosen_fr = mod.select_source_sub_track(nil)
+    assert_eq(chosen_fr.id, 2, "must skip #1 [fre] and pick #2 [ger]")
+
+    -- Case 3: Title-based English name ("Spanish (Latin America)") without lang tag
+    mod.options.dest_lang = "Spanish"
+    local tr_latam = { id = 1, type = "sub", lang = "", title = "Spanish (Latin America)", codec = "subrip" }
+    assert_true(mod.is_target_lang_track(tr_latam), "English title 'Spanish (Latin America)' must match Spanish")
+
+    -- Restore default Arabic
+    mod.options.dest_lang = "Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)"
+end)
+
+run_test("test_clean_dialogue_over_sdh_and_pgs", function()
+    mod.options.strip_sdh = true
+    local tr_pgs = { id = 1, type = "sub", lang = "eng", codec = "hdmv_pgs_subtitle", external = false }
+    local tr_sdh = { id = 2, type = "sub", lang = "eng", title = "English SDH", codec = "subrip", external = false }
+    local tr_clean = { id = 3, type = "sub", lang = "eng", title = "English", codec = "subrip", external = false }
+    mock_state.native_props["track-list"] = { tr_pgs, tr_sdh, tr_clean }
+    mock_state.native_props["current-tracks/sub"] = tr_pgs
+
+    local chosen, note = mod.select_source_sub_track(nil)
+    assert_eq(chosen.id, 3, "must pick clean dialogue track #3 over PGS and SDH")
+    assert_true(note ~= nil and note:find("PGS", 1, true) ~= nil, "must return PGS bypass info note")
+end)
+
+run_test("test_auto_output_format_ass_vs_srt_and_per_run_ipc", function()
+    mod.options.output_format = "auto"
+    mod.options.save_next_to_video = false
+
+    local tr_ass = { id = 1, type = "sub", lang = "eng", codec = "ass", external = false }
+    local out_ass, ipc1, partial_ass, fmt_ass = mod.compute_target_paths(tr_ass, 1)
+    local _, ipc2, partial_ass2, _ = mod.compute_target_paths(tr_ass, 2)
+
+    assert_eq(fmt_ass, "ass", "auto format for ASS codec must be ass")
+    assert_true(out_ass:match("%.ar%.ass$") ~= nil, "output path must end with .ar.ass")
+    assert_true(partial_ass:match("%.ass%.partial$") ~= nil, "partial path must end with .ass.partial")
+    assert_eq(partial_ass, partial_ass2, "partial checkpoint must stay shared across runs")
+    assert_true(ipc1 ~= ipc2, "per-run ipc_path must be isolated between run 1 and run 2")
+    assert_true(ipc1:find(".run_1.progress", 1, true) ~= nil, "run 1 tag")
+    assert_true(ipc2:find(".run_2.progress", 1, true) ~= nil, "run 2 tag")
+
+    local tr_srt = { id = 2, type = "sub", lang = "eng", codec = "subrip", external = false }
+    local out_srt, _, _, fmt_srt = mod.compute_target_paths(tr_srt, 3)
+    assert_eq(fmt_srt, "srt", "auto format for subrip codec must be srt")
+    assert_true(out_srt:match("%.ar%.srt$") ~= nil, "output path must end with .ar.srt")
+end)
+
+run_test("test_local_endpoint_parity_M2", function()
+    assert_true(mod.is_local_endpoint("http://localhost:11434/v1"), "localhost:11434")
+    assert_true(mod.is_local_endpoint("http://127.0.0.1:8080/v1"), "127.0.0.1")
+    assert_true(mod.is_local_endpoint("http://0.0.0.0:11434/v1"), "0.0.0.0 must be accepted as local")
+    assert_true(mod.is_local_endpoint("http://[::1]:8000/v1"), "IPv6 loopback")
+    assert_true(mod.is_local_endpoint("http://ollama.local"), "bare .local host without port")
+    assert_true(mod.is_local_endpoint("http://ollama.local:11434/v1"), ".local host with port")
+    assert_true(not mod.is_local_endpoint("https://api.openai.com/v1"), "openai remote")
+    assert_true(not mod.is_local_endpoint("https://local.example.com/v1"), "subdomain starting with local")
+end)
+
+run_test("test_numeric_python_version_sort_L2", function()
+    local dirs = { "Python38", "Python313", "Python39", "Python310", "Python312" }
+    mod.sort_python_dirs_desc(dirs)
+    assert_eq(dirs[1], "Python313", "Python313 must rank ahead of Python39")
+    assert_eq(dirs[2], "Python312", "Python312 second")
+    assert_eq(dirs[3], "Python310", "Python310 third")
+    assert_eq(dirs[4], "Python39", "Python39 fourth")
+    assert_eq(dirs[5], "Python38", "Python38 fifth")
+end)
+
+run_test("test_utf8_bom_conf_and_osd_rlm", function()
+    local tmp_conf = os.tmpname()
+    local f = io.open(tmp_conf, "wb")
+    assert_true(f ~= nil, "open temp conf")
+    f:write("\239\187\191# comment\napi_key = \"AIzaSyBomTestKey123\"\n")
+    f:close()
+    local parsed_key = mod.read_conf_api_key(tmp_conf)
+    os.remove(tmp_conf)
+    assert_eq(parsed_key, "AIzaSyBomTestKey123", "must strip UTF-8 BOM and quotes")
+
+    mod.osd_ar("اكتملت الترجمة (اختبار) ✓", 4.0)
+    assert_true(mock_state.last_osd ~= nil, "osd called")
+    assert_true(mock_state.last_osd.text:find("\226\128\143", 1, true) ~= nil, "RLM mark present")
+    assert_true(mock_state.observed["user-data/uosc/version"] ~= nil, "uosc property observer registered")
+    assert_true(mock_state.events["seek"] ~= nil, "live seek listener registered")
+end)
+
+io.stdout:write(string.format("All %d Lua behavioral tests PASSED.\n", tests_run))
+if running_inside_mpv then
+    real_mp.commandv("quit", "0")
+end

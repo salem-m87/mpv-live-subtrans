@@ -688,5 +688,521 @@ class V104FeatureTests(unittest.TestCase):
             self.assertIn("[REDACTED]", data["panic"])
 
 
+class V200FeatureAndAuditTests(unittest.TestCase):
+    def test_traceback_secret_redaction_in_debug_log_H1(self) -> None:
+        custom_secret = "CustomSuperSecretToken887766"
+        gemini_secret = "AIzaSySuperSecretKey1234567890"
+        or_secret = "sk-or-v1-abcdef0123456789abcdef"
+        with tempfile.TemporaryDirectory() as td:
+            log_file = Path(td) / "subtrans.debug.log"
+            redactor = subtrans.attach_debug_file_logger(str(log_file), explicit_secret=custom_secret)
+            self.assertIsNotNone(redactor)
+            try:
+                try:
+                    raise RuntimeError(f"Auth failed for {custom_secret}, {gemini_secret}, and {or_secret}")
+                except RuntimeError:
+                    logging.exception("Fatal exception during test")
+            finally:
+                for h in list(logging.getLogger().handlers):
+                    h.flush()
+                    if isinstance(h, logging.FileHandler):
+                        h.close()
+                        logging.getLogger().removeHandler(h)
+
+            text = log_file.read_text(encoding="utf-8")
+            self.assertIn("Traceback (most recent call last):", text)
+            self.assertNotIn(custom_secret, text)
+            self.assertNotIn(gemini_secret, text)
+            self.assertNotIn(or_secret, text)
+            self.assertIn("[REDACTED]", text)
+
+    def test_smart_legacy_encodings_cp1252_vs_cp1256_and_bomless_utf16_H3(self) -> None:
+        # Even-length and odd-length Windows-1252 European/English strings
+        cp1252_samples = [
+            "Café",
+            "España",
+            "Résumé",
+            "Größe",
+            "São Paulo",
+            "It\u2019s naïve, Señor!",
+            "1\n00:00:01,000 --> 00:00:03,000\nCafé en España — São Paulo.\n",
+        ]
+        for s in cp1252_samples:
+            decoded = subtrans.decode_subtitle_bytes(s.encode("cp1252"))
+            self.assertEqual(decoded, s, f"Failed cp1252 sample (len={len(s.encode('cp1252'))}): {s!r}")
+
+        # Even-length and odd-length Windows-1256 Arabic strings
+        cp1256_samples = [
+            "مرحبا",
+            "في البيت",
+            "1\n00:00:01,000 --> 00:00:03,000\nأهلاً وسهلاً بكم جميعاً\n",
+        ]
+        for s in cp1256_samples:
+            decoded = subtrans.decode_subtitle_bytes(s.encode("cp1256"))
+            self.assertEqual(decoded, s, f"Failed cp1256 sample (len={len(s.encode('cp1256'))}): {s!r}")
+
+        # UTF-16 with BOM and BOM-less UTF-16 LE / BE
+        u16_sample = "1\n00:00:01,000 --> 00:00:03,000\nHello Café!\n"
+        self.assertEqual(subtrans.decode_subtitle_bytes(u16_sample.encode("utf-16")), u16_sample)
+        self.assertEqual(subtrans.decode_subtitle_bytes(u16_sample.encode("utf-16-le")), u16_sample)
+        self.assertEqual(subtrans.decode_subtitle_bytes(u16_sample.encode("utf-16-be")), u16_sample)
+
+    def test_seek_aware_priority_backfill_and_sparse_checkpoint(self) -> None:
+        batch_orders = []
+
+        class SeekSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                ndjson_part = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+                batch_orders.append([it["i"] for it in items])
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                for it in items:
+                    out_obj = json.dumps({"i": it["i"], "t": f"سطر مترجم {it['i']}"}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SeekSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                blocks = []
+                for idx in range(1, 11):
+                    s_sec = idx * 10
+                    e_sec = s_sec + 4
+                    blocks.append(
+                        f"{idx}\n00:{s_sec // 60:02d}:{s_sec % 60:02d},000 --> "
+                        f"00:{e_sec // 60:02d}:{e_sec % 60:02d},000\nDialogue line number {idx}.\n"
+                    )
+                src_srt = td_p / "movie.srt"
+                src_srt.write_text("\n".join(blocks), encoding="utf-8")
+                out_srt = td_p / "movie.ar.srt"
+                ipc_p = td_p / ".movie.run_1.progress"
+                ckpt_p = td_p / ".movie.srt.partial"
+
+                # Viewer is at 01:02 (62,000 ms) -> cue #6 (01:00 -> 01:04) must translate FIRST,
+                # followed by backfill of cues #1..#5!
+                cmd = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "subtrans.py"),
+                    "--base-url", f"http://127.0.0.1:{port}/v1",
+                    "--model", "seek-mock",
+                    "--subtitle-url", str(src_srt),
+                    "--output-path", str(out_srt),
+                    "--ipc-path", str(ipc_p),
+                    "--checkpoint-path", str(ckpt_p),
+                    "--start-time-ms", "62000",
+                    "--first-batch-size", "6",
+                    "--batch-size", "6",
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(batch_orders[0], [6, 7, 8, 9, 10], "Must translate from seek position forward first!")
+                self.assertEqual(batch_orders[1], [1, 2, 3, 4, 5], "Must backfill earlier scenes automatically!")
+                self.assertFalse(ckpt_p.exists())
+
+                final_cues = subtrans.load_existing_translated_cues(out_srt)
+                self.assertEqual(len(final_cues), 10)
+                for idx, cue in enumerate(final_cues, start=1):
+                    self.assertIn(f"سطر مترجم {idx}", cue.text_lines[0])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_zero_call_folder_glossary_shared_across_episodes(self) -> None:
+        prompts_seen = []
+
+        class GlossarySSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                user_msg = body["messages"][-1]["content"]
+                prompts_seen.append(user_msg)
+                ndjson_part = user_msg.split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                for it in items:
+                    payload = {"i": it["i"], "t": "مرحباً يا إيفلين"}
+                    if len(prompts_seen) == 1 and it["i"] == 1:
+                        payload["g"] = {"Evelyn": "إيفلين (مؤنث)"}
+                    out_obj = json.dumps(payload, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GlossarySSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                series_dir = td_p / "Dexter_S01"
+                cache_dir = td_p / "cache"
+                series_dir.mkdir()
+                cache_dir.mkdir()
+
+                ep1_srt = series_dir / "S01E01.srt"
+                ep2_srt = series_dir / "S01E02.srt"
+                ep1_srt.write_text("1\n00:00:01,000 --> 00:00:03,000\nHello Evelyn!\n", encoding="utf-8")
+                ep2_srt.write_text("1\n00:00:01,000 --> 00:00:03,000\nEvelyn is back.\n", encoding="utf-8")
+
+                for idx, (vid_name, sub_p) in enumerate([("S01E01.mkv", ep1_srt), ("S01E02.mkv", ep2_srt)], start=1):
+                    cmd = [
+                        sys.executable,
+                        str(SCRIPT_DIR / "subtrans.py"),
+                        "--base-url", f"http://127.0.0.1:{port}/v1",
+                        "--model", "gloss-mock",
+                        "--video-url", str(series_dir / vid_name),
+                        "--subtitle-url", str(sub_p),
+                        "--output-path", str(series_dir / f"S01E0{idx}.ar.srt"),
+                        "--ipc-path", str(cache_dir / f".ep{idx}.progress"),
+                        "--glossary-scope", "folder",
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=20)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+                self.assertEqual(len(prompts_seen), 2)
+                self.assertIn("Evelyn => إيفلين (مؤنث)", prompts_seen[1])
+                # Series directory must have zero `.json` clutter
+                self.assertEqual(list(series_dir.glob("*.json")), [])
+                self.assertEqual(len(list(cache_dir.glob(".glossary_*.json"))), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_native_ass_anime_mode_preserves_styles_pos_and_drawings(self) -> None:
+        llm_seen_items = []
+
+        class AssSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                ndjson_part = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+                llm_seen_items.extend(items)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                translations = {
+                    1: "أكاديمية طوكيو",
+                    2: "<i>صباح الخير جميعاً!</i>",
+                }
+                for it in items:
+                    out_obj = json.dumps({"i": it["i"], "t": translations.get(it["i"], "مترجم")}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AssSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src_ass = td_p / "anime_ep01.ass"
+                src_ass.write_text(
+                    "[Script Info]\n"
+                    "ScriptType: v4.00+\n"
+                    "PlayResX: 1920\n"
+                    "PlayResY: 1080\n\n"
+                    "[V4+ Styles]\n"
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                    "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                    "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                    "Style: Default,Open Sans,62,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,0\n"
+                    "Style: SignTop,Impact,50,&H0000FFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,2,0,8,10,10,20,0\n\n"
+                    "[Events]\n"
+                    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                    "Dialogue: 1,0:00:01.00,0:00:04.00,SignTop,,0,0,0,,{\\pos(960,120)\\p1}m 0 0 l 200 0 200 60 0 60{\\p0}\n"
+                    "Dialogue: 2,0:00:01.00,0:00:04.00,SignTop,,0,0,0,,{\\pos(960,120)\\fad(150,150)}Tokyo Academy\n"
+                    "Dialogue: 0,0:00:05.00,0:00:06.50,Default,,0,0,0,,[door slams]\n"
+                    "Dialogue: 0,0:00:07.00,0:00:10.00,Default,Sakura,0,0,0,,{\\i1}Good morning, everyone!{\\i0}\n",
+                    encoding="utf-8",
+                )
+                out_ass = td_p / "anime_ep01.ar.ass"
+                ipc_p = td_p / ".anime.progress"
+
+                cmd = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "subtrans.py"),
+                    "--base-url", f"http://127.0.0.1:{port}/v1",
+                    "--model", "anime-mock",
+                    "--subtitle-url", str(src_ass),
+                    "--output-path", str(out_ass),
+                    "--output-format", "auto",
+                    "--ass-arabic-font", "Cairo",
+                    "--ipc-path", str(ipc_p),
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+                # Vector drawing (\p1) and SDH ([door slams]) must NOT be sent to the LLM!
+                self.assertEqual(len(llm_seen_items), 2)
+                rendered = out_ass.read_text(encoding="utf-8-sig")
+                self.assertIn("PlayResX: 1920", rendered)
+                # Default dialogue style gets `Cairo` and Encoding upgraded 0 -> 1; SignTop keeps `Impact` and Encoding 0 -> 1
+                self.assertIn("Style: Default,Cairo,62,", rendered)
+                self.assertTrue(any(ln.startswith("Style: Default,") and ln.endswith(",1") for ln in rendered.splitlines()))
+                self.assertIn("Style: SignTop,Impact,50,", rendered)
+                # Vector sign background box preserved intact
+                self.assertIn("m 0 0 l 200 0 200 60 0 60", rendered)
+                # Sign position & fade preserved on translated Arabic sign
+                self.assertIn("{\\pos(960,120)\\fad(150,150)}\u200fأكاديمية طوكيو", rendered)
+                # Italics restored to ASS {\i1}...{\i0}
+                self.assertIn("{\\i1}صباح الخير جميعاً!{\\i0}", rendered)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_fast_429_rpm_rotation_bad_ndjson_rotation_and_cooldown_wait_M3_M6(self) -> None:
+        class FakeClient:
+            def __init__(self, responses):
+                self.responses = list(responses)
+                self.calls = []
+
+            def stream_chat(self, model, messages, fast_first_batch=False, reporter=None):
+                self.calls.append(model)
+                action = self.responses.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                yield action, "stop"
+
+        msgs = [{"role": "user", "content": "hi"}]
+
+        # 1. 429 RPM on primary with backup available -> rotates IMMEDIATELY on 1st attempt without sleeping!
+        exhausted: set[str] = set()
+        cooldowns: dict[str, float] = {}
+        c1 = FakeClient([
+            subtrans.RateLimitOrTransientError("HTTP 429 RPM", retry_after=45.0, code=429, daily_quota_exhausted=False),
+            '{"i": 1, "t": "فوري"}\n',
+        ])
+        out1 = list(subtrans.stream_ndjson_with_patience(
+            c1, ["primary", "backup"], exhausted, msgs,
+            cooldown_models=cooldowns, expected_ids={1},
+        ))
+        self.assertEqual(c1.calls, ["primary", "backup"])
+        self.assertEqual(out1[0][2], "backup")
+        self.assertIn("primary", cooldowns)
+        self.assertNotIn("primary", exhausted)
+
+        # 2. Primary returns non-matching NDJSON IDs (`{"i": 999}`) -> rotates cleanly to backup!
+        exhausted2: set[str] = set()
+        cooldowns2: dict[str, float] = {}
+        c2 = FakeClient([
+            '{"i": 999, "t": "معرف خاطئ"}\n',
+            '{"i": 5, "t": "معرف صحيح"}\n',
+        ])
+        out2 = list(subtrans.stream_ndjson_with_patience(
+            c2, ["hallucinating-model", "backup"], exhausted2, msgs,
+            cooldown_models=cooldowns2, transient_cooldown_secs=0.05, expected_ids={5},
+        ))
+        self.assertEqual(c2.calls, ["hallucinating-model", "backup"])
+        self.assertEqual(out2[0][0], 5)
+        self.assertEqual(out2[0][2], "backup")
+
+    def test_source_overwrite_guard_backup_and_ffmpeg_only_ext_M1_M4(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            src_srt = td_p / "ep.en.srt"
+            src_srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n", encoding="utf-8")
+            ipc_p = td_p / "cache" / ".ep.progress"
+
+            # M1: output_path == subtitle_url must fail immediately without touching source file
+            cfg = subtrans.CLIConfig(
+                model="m", fallback_models="", base_url="http://127.0.0.1:11434/v1",
+                ffmpeg_bin="", video_url="", sub_track_id=0, ff_index=-1,
+                subtitle_url=str(src_srt), dest_lang="en", batch_size=10, first_batch_size=5,
+                output_path=str(src_srt), ipc_path=str(ipc_p), extra_prompt="",
+                strip_sdh="yes", force_restart=True,
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                subtrans.run_pipeline(cfg, ipc_p)
+            self.assertIn("المصدر نفسه", str(ctx.exception))
+            self.assertIn("Hello.", src_srt.read_text(encoding="utf-8"))
+
+            # M4: .smi / .ttml external subtitle without ffmpeg raises clear Arabic error
+            smi_p = td_p / "legacy.smi"
+            smi_p.write_text("<SAMI><BODY></BODY></SAMI>", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx_smi:
+                list(subtrans.read_external_subtitle(str(smi_p), ffmpeg_bin=None))
+            self.assertIn("ffmpeg", str(ctx_smi.exception))
+
+    def test_long_arabic_single_line_smart_wrapping(self) -> None:
+        long_line = ["<i>لقد انتظرنا هذه اللحظة الحاسمة طويلاً يا صديقي، ولا يمكننا التراجع الآن أبداً</i>"]
+        polished = subtrans.polish_arabic_lines(long_line, allow_wrap=True)
+        self.assertEqual(len(polished), 2)
+        self.assertTrue(polished[0].startswith("<i>"))
+        self.assertTrue(polished[1].endswith("</i>"))
+
+        # Positioned ASS sign (`allow_wrap=False`) stays single-line
+        unwrapped = subtrans.polish_arabic_lines(long_line, allow_wrap=False)
+        self.assertEqual(len(unwrapped), 1)
+
+    def test_lua_python_and_conf_contract_parity_L4(self) -> None:
+        lua_src = (SCRIPT_DIR / "main.lua").read_text(encoding="utf-8")
+        conf_src = (REPO_ROOT / "script-opts" / "llm_subtrans.conf.example").read_text(encoding="utf-8")
+        readme_src = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+        self.assertIn(f'local VERSION = "{subtrans.VERSION}"', lua_src)
+        self.assertIn(f'GEMINI_DEFAULT_MODEL = "{subtrans.GEMINI_DEFAULT_MODEL}"', lua_src)
+        self.assertIn(f'GEMINI_DEFAULT_FALLBACKS = "{subtrans.GEMINI_DEFAULT_FALLBACKS}"', lua_src)
+        self.assertIn(f"fallback_models={subtrans.GEMINI_DEFAULT_FALLBACKS}", conf_src)
+
+        m = subtrans.re.search(r"local ENV_KEY_PRECEDENCE\s*=\s*\{([^}]+)\}", lua_src)
+        self.assertIsNotNone(m)
+        lua_envs = tuple(subtrans.re.findall(r'"([A-Z0-9_]+)"', m.group(1)))
+        self.assertEqual(lua_envs, subtrans.ENV_KEY_PRECEDENCE)
+
+        # Verify README documents all 7 env vars in exact precedence order (DEEPSEEK before GROQ)
+        en_overview = readme_src.split("## 🎬 Overview", 1)[1]
+        positions = [en_overview.index(f"`{env_name}`") for env_name in subtrans.ENV_KEY_PRECEDENCE]
+        self.assertEqual(positions, sorted(positions), "README env var precedence order drifted from code!")
+        self.assertEqual(readme_src.count("<span dir=\"ltr\">"), readme_src.count("</span>"))
+        self.assertEqual(readme_src.count("<div "), readme_src.count("</div>"))
+
+    def test_real_mpv_headless_e2e_and_zero_log_leak(self) -> None:
+        mpv_bin = subtrans.shutil.which("mpv")
+        ff_bin = subtrans.resolve_ffmpeg_bin("")
+        if not mpv_bin or not ff_bin:
+            self.skipTest("mpv or ffmpeg not installed on this runner")
+
+        fake_secret = "AIzaSyHeadlessMpvIntegrationSecret998877"
+
+        class MpvSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                ndjson_part = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in ndjson_part.strip().splitlines()]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                for it in items:
+                    out_obj = json.dumps({"i": it["i"], "t": f"حوار أنمي مترجم {it['i']}"}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out_obj + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MpvSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                cfg_dir = td_p / "mpv_cfg"
+                (cfg_dir / "scripts" / "llm-subtrans").mkdir(parents=True)
+                (cfg_dir / "script-opts").mkdir(parents=True)
+
+                for fname in ("main.lua", "subtrans.py"):
+                    subtrans.shutil.copy2(SCRIPT_DIR / fname, cfg_dir / "scripts" / "llm-subtrans" / fname)
+
+                (cfg_dir / "script-opts" / "llm_subtrans.conf").write_text(
+                    f"api_key={fake_secret}\n"
+                    f"base_url=http://127.0.0.1:{port}/v1\n"
+                    f"model=mpv-e2e-mock\n"
+                    f"python_bin={sys.executable}\n"
+                    f"ffmpeg_bin={ff_bin}\n"
+                    f"debug_log=yes\n",
+                    encoding="utf-8",
+                )
+
+                # Generate a tiny 6-second video + external .ass file + driver Lua script
+                mkv_p = td_p / "anime.mkv"
+                ass_p = td_p / "anime.en.ass"
+                out_ass = td_p / "anime.ar.ass"
+                mpv_log = td_p / "mpv.log"
+                driver_lua = td_p / "driver.lua"
+
+                subprocess.run(
+                    [ff_bin, "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=6", "-c:v", "mpeg4", str(mkv_p)],
+                    capture_output=True,
+                    check=True,
+                )
+                ass_p.write_text(
+                    "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n"
+                    "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                    "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\pos(960,120)}Welcome to Neo-Tokyo!\n",
+                    encoding="utf-8",
+                )
+                out_ass_lua = str(out_ass).replace("\\", "/")
+                driver_lua.write_text(
+                    'local mp = require("mp")\n'
+                    'local utils = require("mp.utils")\n'
+                    'mp.register_event("file-loaded", function()\n'
+                    '    mp.add_timeout(0.3, function()\n'
+                    '        mp.commandv("script-binding", "llm_subtrans/subtrans")\n'
+                    '    end)\n'
+                    '    local elapsed = 0\n'
+                    '    mp.add_periodic_timer(0.3, function()\n'
+                    '        elapsed = elapsed + 0.3\n'
+                    f'        local info = utils.file_info("{out_ass_lua}")\n'
+                    '        if info and info.is_file and info.size > 50 then\n'
+                    '            mp.add_timeout(0.4, function() mp.commandv("quit", "0") end)\n'
+                    '        elseif elapsed > 12 then\n'
+                    '            mp.commandv("quit", "2")\n'
+                    '        end\n'
+                    '    end)\n'
+                    'end)\n',
+                    encoding="utf-8",
+                )
+
+                res = subprocess.run(
+                    [
+                        mpv_bin,
+                        f"--config-dir={cfg_dir}",
+                        "--vo=null",
+                        "--ao=null",
+                        "--pause=yes",
+                        f"--log-file={mpv_log}",
+                        f"--sub-file={ass_p}",
+                        f"--script={driver_lua}",
+                        str(mkv_p),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=25,
+                )
+                self.assertEqual(res.returncode, 0, f"mpv E2E failed: {res.stderr}")
+                self.assertTrue(out_ass.is_file(), "Native .ar.ass output must be created by mpv!")
+                ass_out_txt = out_ass.read_text(encoding="utf-8-sig")
+                self.assertIn("{\\pos(960,120)}\u200fحوار أنمي مترجم 1", ass_out_txt)
+
+                # Security verification: ZERO secret leak in both `mpv --log-file` and `subtrans.debug.log`!
+                mpv_log_txt = mpv_log.read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn(fake_secret, mpv_log_txt, "Secret leaked into mpv --log-file!")
+
+                dbg_log = cfg_dir / "cache" / "llm_subtrans_subtitles" / "subtrans.debug.log"
+                self.assertTrue(dbg_log.is_file())
+                self.assertNotIn(fake_secret, dbg_log.read_text(encoding="utf-8"), "Secret leaked into debug.log!")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

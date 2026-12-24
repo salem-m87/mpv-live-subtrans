@@ -2,10 +2,11 @@
 
 # mpv-live-subtrans
 
-<p dir="rtl"><strong>ترجمة فورية حية للأفلام والمسلسلات داخل مشغّل <a href="https://mpv.io/">mpv</a> بالذكاء الاصطناعي — بدون أي مكتبات خارجية</strong></p>
-<p dir="ltr"><strong>Zero-Dependency Live Streaming AI Subtitle Translator for <a href="https://mpv.io/">mpv</a></strong></p>
+<p dir="rtl"><strong>ترجمة فورية حية للأفلام والمسلسلات والأنمي داخل مشغّل <a href="https://mpv.io/">mpv</a> بالذكاء الاصطناعي — بدون أي مكتبات خارجية</strong></p>
+<p dir="ltr"><strong>Zero-Dependency Seek-Aware Live Streaming AI Subtitle Translator for <a href="https://mpv.io/">mpv</a></strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Version: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-0A7EA4.svg)](../../releases/latest)
 [![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B%20(Zero%20Deps)-3776AB.svg)](https://www.python.org/)
 [![mpv 0.36+](https://img.shields.io/badge/mpv-0.36%2B-67216F.svg)](https://mpv.io/)
 [![Tests](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml/badge.svg)](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml)
@@ -32,19 +33,20 @@
 
 **`mpv-live-subtrans`** هو إضافة مستقلة ومتكاملة لمشغّل `mpv` تترجم مسارات الترجمة (المدمجة داخل الفيديو أو الخارجية أو عبر روابط الشبكة) **أثناء المشاهدة في الوقت الفعلي (<span dir="ltr">Live Streaming</span>)** باستخدام نماذج **<span dir="ltr">Google Gemini</span>** افتراضياً، أو أي مزوّد متوافق مع واجهة <span dir="ltr">OpenAI</span> (مثل <span dir="ltr">OpenAI</span> و <span dir="ltr">OpenRouter</span> و <span dir="ltr">Groq</span> و <span dir="ltr">DeepSeek</span> والخوادم المحلية <span dir="ltr">Ollama / LM Studio</span>).
 
-تبدأ الأسطر المترجمة بالظهور على الشاشة خلال ثوانٍ من الضغط على <span dir="ltr">**`Ctrl+t`**</span>، وتُحفظ تلقائياً بجانب ملف الفيديو بصيغة <span dir="ltr">`.ar.srt`</span> مضبوطة بالكامل لاتجاه القراءة من اليمين إلى اليسار (<span dir="ltr">RTL</span>).
+تبدأ الأسطر المترجمة بالظهور على الشاشة خلال ثوانٍ من الضغط على <span dir="ltr">**`Ctrl+t`**</span> **من اللحظة التي تشاهدها مباشرة** حتى لو قفزت إلى منتصف الفيلم، وتُحفظ تلقائياً بجانب ملف الفيديو بصيغة <span dir="ltr">`.ar.srt`</span> (أو <span dir="ltr">`.ar.ass`</span> تلقائياً لملفات الأنمي) مضبوطة بالكامل لاتجاه القراءة من اليمين إلى اليسار (<span dir="ltr">RTL</span>).
 
-> **خصوصية تامة وملفات نظيفة:** الإضافة لا تعدّل ملف الفيديو الأصلي أبداً؛ كل ما تنتجه هو ملف ترجمة <span dir="ltr">`.ar.srt`</span> مستقل بجانب الفيديو يبقى لك للأبد للتشغيل الفوري لاحقاً بدون إنترنت. كما أنها لا تسرّب مفتاح <span dir="ltr">API</span> لا في سجلها التشخيصي ولا في سجل <span dir="ltr">`mpv --log-file`</span>.
+> **خصوصية تامة وملفات نظيفة:** الإضافة لا تعدّل ملف الفيديو الأصلي ولا تكتب فوق ملف الترجمة المصدر؛ كل ما تنتجه هو ملف ترجمة مستقل بجانب الفيديو يبقى لك للتشغيل الفوري لاحقاً بدون إنترنت. كما أنها لا تحقن مفتاح <span dir="ltr">API</span> في بيئة العمليات الفرعية لـ `mpv`، وتطمس المفاتيح والتتبعات (<span dir="ltr">Tracebacks</span>) تلقائياً في سجل التشخيص ورسائل <span dir="ltr">IPC</span>.
 
-### أبرز المميزات
+### أبرز مميزات الجيل الثاني (<span dir="ltr">`v2.0`</span>)
 - **صفر مكتبات خارجية (<span dir="ltr">`Zero pip dependencies`</span>):** يعتمد محرك <span dir="ltr">Python</span> بالكامل على المكتبة القياسية فقط (<span dir="ltr">`Python 3.8+`</span>) — لا حاجة لتثبيت <span dir="ltr">`openai`</span> أو إنشاء بيئة افتراضية.
-- **قفل صارم للأسطر (<span dir="ltr">`1-to-1 NDJSON Line-Locking`</span>) + نافذة سياق 12 سطراً:** يمنع انزياح التوقيت أو دمج الجمل بين الأسطر، ويحافظ على اتساق المعنى والتذكير/التأنيث عبر نافذة سياق من **12 سطراً** (<span dir="ltr">`CONTEXT_WINDOW = 12`</span>)، وإذا أسقط النموذج أي سطر داخلي يعيد المحرك طلبه تلقائياً بطلب مصغّر (<span dir="ltr">`Micro-Patch`</span>) مع سياق الأسطر المجاورة (ويعرض تنبيهاً واضحاً بعدد أي أسطر تعذّر ترقيعها).
-- **تنقية الحوار الصافي (<span dir="ltr">`Pure-Dialogue SDH Filter`</span>):** يختار مسار الحوار النظيف تلقائياً بدلاً من مسارات ضعاف السمع (<span dir="ltr">`SDH/CC`</span>) ويتجاوز المسارات الصورية (<span dir="ltr">`Blu-ray PGS / VobSub`</span>)، ويزيل الأوصاف الصوتية مثل <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> وأسماء المتحدثين <span dir="ltr">`MAN:`</span> وشارات الموسيقى `♪` مع الحفاظ على التوقيت الأصلي بالمللي ثانية.
-- **الاستئناف الذكي (<span dir="ltr">`Smart Checkpoint & Resume`</span>):** أوقف البث أو أغلق `mpv` في أي وقت؛ وعند الضغط على <span dir="ltr">`Ctrl+t`</span> لاحقاً يتحقق المحرك من آخر سطر مترجم ويستعيد سياق الحوار ويكمل من السطر التالي مباشرة، ولا يترك ملفات <span dir="ltr">`.ar.srt`</span> فارغة (`0` بايت) عند الفشل المبكر.
-- **قاطع دائرة ذكي من مستويين (<span dir="ltr">`Two-Tier Circuit Breaker`</span>):** عند انتهاء الحصة اليومية لنموذج مجاني (<span dir="ltr">`PerDay`</span>) أو `404` يستبعده طوال الجلسة، وعند ازدحام الخادم العابر (<span dir="ltr">`500 / 502 / 503 / 504 / 529`</span>) يضعه في تهدئة مؤقتة (**180 ثانية**) وينتقل فوراً للنموذج الاحتياطي مع إتاحة العودة للأساسي لاحقاً، ويعرض عداداً تنازلياً حياً بالثانية عند تهدئة حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>).
-- **دعم الترجمة المزدوجة (<span dir="ltr">`Alt+t`</span>) وتكامل اختياري مع `uosc`:** يعمل بكفاءة كاملة في `mpv` الخام، وإذا كانت واجهة `uosc` مثبتة يوفر قائمة تفاعلية متكاملة وزر تحكم بحالة البث الحية.
-- **محلل مدمج للترجمات الخارجية والروابط بدون `ffmpeg`:** يقرأ ملفات <span dir="ltr">`.srt`</span> و <span dir="ltr">`.vtt`</span> و <span dir="ltr">`.ass`</span> و <span dir="ltr">`.ssa`</span> المحلية وكذلك روابط <span dir="ltr">`HTTP/HTTPS`</span> (مثل <span dir="ltr">Stremio / Jellyfin / Plex</span>) مع فلترة تلقائية لرسوميات الأنمي (<span dir="ltr">`ASS \p1`</span>) وحماية ضد صفحات <span dir="ltr">HTML</span> وإعادة التوجيه غير الآمنة. لا يلزم `ffmpeg` إلا لاستخراج المسارات المدمجة داخل ملف الفيديو.
-- **دعم متعدد اللغات وضبط <span dir="ltr">RTL</span> وتنعيم عربي محافظ:** الافتراضي هو العربية الفصحى السينمائية مع علامات <span dir="ltr">`U+200F (RLM)`</span> وتنعيم علامات الترقيم والشرطات (<span dir="ltr">`polish_arabic=yes`</span>)، ويتكيف تلقائياً مع أي لغة هدف مثل الإسبانية أو الفرنسية أو التركية أو الإنجليزية عبر <span dir="ltr">`dest_lang`</span>.
+- **الترجمة الذكية حسب موضع المشاهدة (<span dir="ltr">`Seek-Aware Live Priority & Backfill`</span>):** اقفز إلى الدقيقة 50 واضغط <span dir="ltr">`Ctrl+t`</span> (أو اقفز أثناء البث الحي)؛ يبدأ المحرك فوراً بترجمة المشهد الحالي للأمام ثم يعود تلقائياً بالخلفية لاستكمال الدقائق السابقة (<span dir="ltr">`Backfill`</span>) مع الحفاظ على الترتيب الزمني الكامل للملف.
+- **إخراج <span dir="ltr">`.ass`</span> أصيل وتلقائي للأنمي (<span dir="ltr">`output_format=auto`</span>):** عندما يكون المصدر بصيغة <span dir="ltr">`.ass` / `.ssa`</span> (مدمجاً أو خارجياً)، يحفظ المحرك الناتج بصيغة <span dir="ltr">`.ar.ass`</span> مع الإبقاء على أنماط الخطوط والألوان (<span dir="ltr">`[V4+ Styles]`</span>) ورسوميات الخلفيات (<span dir="ltr">`\p1`</span> بدون استهلاك أي توكن) ومواضع اللافتات (<span dir="ltr">`\pos`</span>، <span dir="ltr">`\move`</span>، <span dir="ltr">`\fad`</span>، <span dir="ltr">`\an`</span>).
+- **مسرد شخصيات ومصطلحات تلقائي للمسلسلات (<span dir="ltr">`Zero-Call Series Glossary`</span>):** يتذكر تلقائياً رسم أسماء الشخصيات المتكررة وجنس المخاطب (مذكر/مؤنث) عبر حلقات نفس المجلد **بدون أي طلبات <span dir="ltr">API</span> إضافية**، ويحفظ المسرد في مجلد الكاش دون تلويث مجلد المسلسل.
+- **قفل صارم للأسطر (<span dir="ltr">`1-to-1 NDJSON Line-Locking`</span>) + نافذة سياق 12 سطراً:** يمنع انزياح التوقيت أو دمج الجمل بين الأسطر، ويسترجع أي سطر داخلي مفقود بطلب مصغّر (<span dir="ltr">`Micro-Patch`</span>)، ويعرض عداداً شفافاً لأي أسطر تعذّر ترقيعها.
+- **تنقية الحوار الصافي (<span dir="ltr">`Pure-Dialogue SDH Filter`</span>) وكشف ذكي للترميز:** يختار مسار الحوار النظيف تلقائياً، ويتجاوز المسارات الصورية (<span dir="ltr">`Blu-ray PGS / VobSub`</span>)، ويزيل <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> وأسماء المتحدثين <span dir="ltr">`MAN:`</span> وشارات الموسيقى `♪`، ويكتشف ترميزات الملفات القديمة (<span dir="ltr">`UTF-8 / UTF-16 / Windows-1256 / Windows-1252`</span>) بدقة دون إفساد الحروف الأوروبية أو العربية.
+- **الاستئناف الخرائطي الذكي (<span dir="ltr">`Sparse Smart Checkpoint & Resume`</span>):** أوقف البث أو أغلق `mpv` في أي وقت؛ يحفظ المحرك خريطة الأسطر المنجزة (حتى لو تُرجمت من منتصف الفيلم) ويكمل الأسطر المتبقية فقط عند الضغط على <span dir="ltr">`Ctrl+t`</span>، دون ترك ملفات فارغة (`0` بايت).
+- **قاطع دائرة سريع التدوير (<span dir="ltr">`Fast-Rotating Two-Tier Circuit Breaker`</span>):** يستبعد النماذج منتهية الحصة اليومية (<span dir="ltr">`PerDay`</span>) أو غير المتاحة (`404`)، وعند حدوث حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>) أو ضغط الخادم (<span dir="ltr">`500–529`</span>) ينتقل **فوراً بدون توقف** للنموذج الاحتياطي مع وضع الأساسي في تهدئة مؤقتة والعودة إليه تلقائياً فور انتهائها (ويعرض عداداً تنازلياً حياً إذا كانت كل النماذج في تهدئة).
+- **تنعيم وتقسيم عربي ذكي + دعم متعدد اللغات (<span dir="ltr">`ISO 639-1/2`</span>):** يضبط علامات <span dir="ltr">`U+200F (RLM)`</span> والترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) ويقسم الأسطر العربية المفردة الطويلة تلقائياً لسطرين متوازنين (<span dir="ltr">`polish_arabic=yes`</span>)، كما يدعم الترجمة إلى أي لغة هدف (<span dir="ltr">`Spanish`</span>، <span dir="ltr">`French`</span>، <span dir="ltr">`German`</span>، <span dir="ltr">`Turkish`</span>، <span dir="ltr">`English`</span>...) مع استبعاد ذكي لمسارات اللغة الهدف.
 
 ---
 
@@ -52,7 +54,7 @@
 
 1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.36+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
 2. **بيئة [Python](https://www.python.org/)** بالإصدار <span dir="ltr">`3.8+`</span> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)) — المكتبة القياسية فقط.
-3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل ملفات الفيديو <span dir="ltr">`MKV/MP4`</span>؛ غير مطلوبة لملفات الترجمة الخارجية أو الروابط)*.
+3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل حاويات الفيديو <span dir="ltr">`MKV/MP4`</span> أو تحويل صيغ <span dir="ltr">`.sub/.smi/.ttml`</span> النادرة؛ **غير مطلوبة** لملفات <span dir="ltr">`.srt / .vtt / .ass / .ssa`</span> الخارجية أو روابط <span dir="ltr">`HTTP/HTTPS`</span>)*.
 4. **مفتاح <span dir="ltr">Gemini API</span>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
 
 ---
@@ -77,7 +79,8 @@
 ├── scripts/
 │   └── llm-subtrans/
 │       ├── main.lua
-│       └── subtrans.py
+│       ├── subtrans.py
+│       └── LICENSE
 └── script-opts/
     └── llm_subtrans.conf
 ```
@@ -94,7 +97,7 @@ api_key=YOUR_GEMINI_API_KEY
 
 </div>
 
-> **بدائل بدون ملف إعدادات:** يمكنك تعيين متغير البيئة <span dir="ltr">`GEMINI_API_KEY`</span> (أو <span dir="ltr">`GOOGLE_API_KEY`</span> / <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span>) في النظام، أو تمريره بأمان عبر <span dir="ltr">`--script-opts=llm_subtrans-api_key=...`</span> (يُقرأ عبر ملف مؤقت يُحذف فوراً دون تسريب إلى سجل `mpv`). لترجمة لغة أخرى غير العربية، اضبط مثلاً <span dir="ltr">`dest_lang=Spanish`</span> في <span dir="ltr">`llm_subtrans.conf`</span>.
+> **بدائل آمنة بدون كتابة المفتاح في `.conf`:** يمكنك تعيين أحد متغيرات البيئة بالترتيب: <span dir="ltr">`LLM_SUBTRANS_API_KEY`</span> ثم <span dir="ltr">`GEMINI_API_KEY`</span> / <span dir="ltr">`GOOGLE_API_KEY`</span> / <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span>، أو تحديد مسار ملف نصي يحوي المفتاح عبر <span dir="ltr">`api_key_file=/path/to/key.txt`</span>. *(تنبيه أمني: تجنّب تمرير قيمة المفتاح الخام مباشرة عبر سطر أوامر `mpv` مثل <span dir="ltr">`--script-opts=llm_subtrans-api_key=...`</span> لأن نواة `mpv` تسجّل وسائط سطر الأوامر عند تفعيل <span dir="ltr">`--log-file`</span>؛ استخدم <span dir="ltr">`llm_subtrans.conf`</span> أو <span dir="ltr">`api_key_file`</span> بدلاً من ذلك).*
 
 ---
 
@@ -104,7 +107,7 @@ api_key=YOUR_GEMINI_API_KEY
 
 | الاختصار | الوظيفة |
 |---|---|
-| <span dir="ltr">**`Ctrl+t`**</span> | بدء بث الترجمة / إيقاف مؤقت / استئناف ذكي / تفعيل الترجمة المحفوظة (والضغط مرتين خلال 4 ثوانٍ يعيد الترجمة من الصفر) |
+| <span dir="ltr">**`Ctrl+t`**</span> | بدء بث الترجمة من موضع المشاهدة الحالي / إيقاف مؤقت / استئناف ذكي / تفعيل الترجمة المحفوظة (والضغط مرتين خلال 4 ثوانٍ يعيد الترجمة من الصفر مع حفظ نسخة احتياطية في الكاش) |
 | <span dir="ltr">**`Alt+t`**</span> | تشغيل أو إيقاف **الترجمة المزدوجة** (المترجمة بالأسفل + المصدر بالأعلى) |
 | <span dir="ltr">**`Ctrl+Shift+t`**</span> | فتح القائمة التفاعلية (مع `uosc`)، أو التبديل المباشر بين النماذج وحفظها (بدون `uosc`) |
 
@@ -124,7 +127,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 </div>
 
 ### إظهار زر الترجمة في شريط `uosc` (اختياري)
-إذا كنت تستخدم واجهة [`uosc`](https://github.com/tomasklaen/uosc)، أضف <span dir="ltr">`button:llm_subtrans`</span> داخل خيار <span dir="ltr">`controls=`</span> في ملف <span dir="ltr">`script-opts/uosc.conf`</span> ليظهر زر الترجمة مع شارة نسبة التقدم الحية.
+إذا كنت تستخدم واجهة [`uosc`](https://github.com/tomasklaen/uosc)، أضف <span dir="ltr">`button:llm_subtrans`</span> داخل خيار <span dir="ltr">`controls=`</span> في ملف <span dir="ltr">`script-opts/uosc.conf`</span> ليظهر زر الترجمة مع شارة نسبة التقدم الحية (يعمل تلقائياً بغض النظر عن ترتيب تحميل السكربتات).
 
 ---
 
@@ -133,33 +136,37 @@ Ctrl+T script-binding llm_subtrans/open_menu
 | الخيار | الافتراضي | الوصف |
 |---|---|---|
 | <span dir="ltr">`api_key`</span> | *(فارغ — يقرأ من البيئة)* | مفتاح الـ API للمزوّد |
+| <span dir="ltr">`api_key_file`</span> | *(فارغ)* | مسار ملف خارجي يحوي المفتاح (بديل آمن دون وضع المفتاح الخام في سطر الأوامر) |
 | <span dir="ltr">`dest_lang`</span> | <span dir="ltr">`Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)`</span> | اللغة والأسلوب المستهدف للترجمة |
-| <span dir="ltr">`target_lang_code`</span> | *(تلقائي مثل <span dir="ltr">`ar`</span>)* | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span>) |
+| <span dir="ltr">`target_lang_code`</span> | *(تلقائي مثل <span dir="ltr">`ar`</span>)* | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span> أو <span dir="ltr">`.ar.ass`</span>) |
+| <span dir="ltr">`output_format`</span> | <span dir="ltr">`auto`</span> | صيغة الإخراج: <span dir="ltr">`auto`</span> (يُخرج <span dir="ltr">`.ass`</span> تلقائياً لمصادر الأنمي <span dir="ltr">`ASS/SSA`</span> و <span dir="ltr">`.srt`</span> لغيرها) أو <span dir="ltr">`srt`</span> أو <span dir="ltr">`ass`</span> |
+| <span dir="ltr">`glossary_scope`</span> | <span dir="ltr">`folder`</span> | نطاق مسرد الأسماء والجنس: <span dir="ltr">`folder`</span> (مشترك لحلقات نفس المجلد) أو <span dir="ltr">`file`</span> أو <span dir="ltr">`off`</span> |
+| <span dir="ltr">`ass_arabic_font`</span> | *(فارغ — خط النمط الأصلي)* | اسم خط عربي اختياري يُطبّق على أنماط الحوار عند إخراج ملفات <span dir="ltr">`.ass`</span> |
 | <span dir="ltr">`model`</span> | *(تلقائي: <span dir="ltr">`gemini-3-flash-preview`</span>)* | النموذج الأساسي للترجمة |
 | <span dir="ltr">`fallback_models`</span> | *(سلسلة نماذج Gemini التلقائية: `3 Flash`، `4 Helium`، `3.1 / 3.5 Flash-Lite`، `4 Hydrogen`)* | النماذج الاحتياطية بالترتيب مفصولة بفواصل `,` |
-| <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من المفتاح)* | رابط الخادم المتوافق مع OpenAI (يدعم <span dir="ltr">`http://localhost:11434/v1`</span> لـ Ollama بدون مفتاح) |
-| <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى لسرعة ظهور أول الأسطر خلال ثوانٍ |
+| <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من بادئة المفتاح)* | رابط الخادم المتوافق مع OpenAI (لـ DeepSeek داخل `.conf` اضبط <span dir="ltr">`https://api.deepseek.com/v1`</span>؛ ولـ Ollama المحلي <span dir="ltr">`http://localhost:11434/v1`</span> بدون مفتاح) |
+| <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى (وبعد القفز) لسرعة ظهور أول الأسطر خلال ثوانٍ |
 | <span dir="ltr">`batch_size`</span> | <span dir="ltr">`120`</span> | عدد الأسطر في كل دفعة لاحقة |
-| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` ورسوميات <span dir="ltr">ASS (`\p1`)</span> |
-| <span dir="ltr">`polish_arabic`</span> | <span dir="ltr">`yes`</span> | تنعيم عربي محافظ لعلامات الترقيم (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) والشرطات وإزالة النقطة المفردة في نهاية السطر دون المساس بـ <span dir="ltr">`...`</span> أو الأرقام العشرية أو الأوسمة |
+| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` |
+| <span dir="ltr">`polish_arabic`</span> | <span dir="ltr">`yes`</span> | تنعيم الترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) والشرطات، إزالة النقطة المفردة آخر السطر، وتقسيم الأسطر المفردة الطويلة لسطرين متوازنين |
 | <span dir="ltr">`save_next_to_video`</span> | <span dir="ltr">`yes`</span> | حفظ الترجمة بجانب الفيديو (يتحول لمجلد الكاش تلقائياً إذا كان مجلد الفيديو للقراءة فقط) |
-| <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الحالة |
+| <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الاستئناف والمسرد والنسخ الاحتياطية |
 | <span dir="ltr">`extra_prompt`</span> | *(فارغ)* | تعليمات إضافية تُلحق ببرومبت النظام |
 | <span dir="ltr">`python_bin`</span> / <span dir="ltr">`ffmpeg_bin`</span> | *(اكتشاف تلقائي)* | تحديد مسار مخصّص لـ Python أو `ffmpeg` إن لزم |
 | <span dir="ltr">`skip_env_check`</span> | <span dir="ltr">`no`</span> | تخطي فحص Python المبدئي عند تحديد <span dir="ltr">`python_bin`</span> يدوياً |
-| <span dir="ltr">`debug_log`</span> | <span dir="ltr">`no`</span> | كتابة سجل تشخيصي آمن (مع طمس تلقائي لمفتاح الـ API) في <span dir="ltr">`subtrans.debug.log`</span> داخل مجلد الكاش |
+| <span dir="ltr">`debug_log`</span> | <span dir="ltr">`no`</span> | كتابة سجل تشخيصي مُنقّح بالكامل (شاملاً التتبعات <span dir="ltr">Tracebacks</span>) في <span dir="ltr">`subtrans.debug.log`</span> داخل مجلد الكاش |
 
 ---
 
 ## 🩺 ملاحظات وحلول سريعة
 
-- **ترجمات Blu-ray الصورية (<span dir="ltr">`PGS / VobSub`</span>):** بعض نسخ Blu-ray الخام تحتوي على ترجمة كصور نقطية وليس كنص؛ إذا كان في الفيلم مسار نصي آخر سيتحول إليه السكربت تلقائياً، أما إن كان صورياً بالكامل فأضف أي ملف <span dir="ltr">`.srt`</span> خارجي للفيديو ثم اضغط <span dir="ltr">`Ctrl+t`</span>.
-- **رسالة «تهدئة حدّ الدقيقة»:** طبيعية في الخطة المجانية لـ Gemini عند تجاوز عدد الطلبات المسموح في الدقيقة؛ يعرض السكربت عداداً تنازلياً حياً ويستأنف البث من تلقاء نفسه، بينما تستمر أنت بالمشاهدة لأن البث يسبق سرعة التشغيل.
-- **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ. المحرك يطمس مفتاح الـ API تلقائياً، لكن **لا ترفق ملف <span dir="ltr">`llm_subtrans.conf`</span> أبداً**، واعلم أن السجل قد يحتوي على أسماء الملفات أو بعض أسطر الحوار.
+- **ترجمات Blu-ray الصورية (<span dir="ltr">`PGS / VobSub`</span>):** بعض نسخ Blu-ray الخام تحتوي على ترجمة كصور نقطية وليس كنص؛ إذا كان في الفيلم مسار نصي آخر سيتحول إليه السكربت تلقائياً، أما إن كان صورياً بالكامل فأضف أي ملف <span dir="ltr">`.srt`</span> أو <span dir="ltr">`.ass`</span> خارجي للفيديو ثم اضغط <span dir="ltr">`Ctrl+t`</span>.
+- **تدوير حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>):** في الخطة المجانية لـ Gemini، ينتقل المحرك فوراً للنموذج التالي في السلسلة بدون توقف البث ويعود للنموذج الأساسي بعد انتهاء دقيقة التهدئة؛ وإذا كنت تستخدم نموذجاً واحداً فقط يعرض عداداً تنازلياً حياً بالثانية ويستأنف تلقائياً.
+- **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ. المحرك يطمس مفتاح الـ API من الرسائل والتتبعات تلقائياً، لكن **لا ترفق ملف <span dir="ltr">`llm_subtrans.conf`</span> أبداً**، واعلم أن السجل قد يحتوي على أسماء الملفات أو بعض أسطر الحوار.
 
 ## 🗑️ الإزالة
 
-لإزالة الإضافة بالكامل، احذف المجلد <span dir="ltr">`scripts/llm-subtrans`</span> والملف <span dir="ltr">`script-opts/llm_subtrans.conf`</span> (ومجلد <span dir="ltr">`cache/llm_subtrans_subtitles`</span> إن وُجد) من مجلد إعدادات `mpv`. تبقى ملفات <span dir="ltr">`.ar.srt`</span> التي ترجمتها سابقاً بجانب أفلامك سليمة كما هي.
+لإزالة الإضافة بالكامل، احذف المجلد <span dir="ltr">`scripts/llm-subtrans`</span> والملف <span dir="ltr">`script-opts/llm_subtrans.conf`</span> (ومجلد <span dir="ltr">`cache/llm_subtrans_subtitles`</span> إن وُجد) من مجلد إعدادات `mpv`. تبقى ملفات <span dir="ltr">`.ar.srt`</span> و <span dir="ltr">`.ar.ass`</span> التي ترجمتها سابقاً بجانب أفلامك سليمة كما هي.
 
 </div>
 
@@ -172,19 +179,20 @@ Ctrl+T script-binding llm_subtrans/open_menu
 
 **`mpv-live-subtrans`** is a self-contained, zero-dependency live streaming subtitle translator for **mpv**. It translates embedded, local external, or remote HTTP/HTTPS subtitles **in real time while you watch**, using **Google Gemini** by default or any OpenAI-compatible API (such as OpenAI, OpenRouter, Groq, DeepSeek, or local Ollama / LM Studio).
 
-Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`**, and are saved automatically next to your video file as an `.ar.srt` (or `.<lang>.srt`) track ready for instant offline playback.
+Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`** **right from your current playback position** (even if you jump straight to minute 50), and are saved automatically next to your video file as `.ar.srt` — or native `.ar.ass` automatically for anime ASS/SSA sources — ready for instant offline playback.
 
-> **Privacy-First & Non-Destructive:** This plugin never modifies your video file — it only creates a standalone `.srt` file beside it. Your API key is never written to `subtrans.debug.log` or leaked into `mpv --log-file`.
+> **Privacy-First & Non-Destructive:** This plugin never modifies your video file and never overwrites your source subtitle track. It omits `env` from `mpv` subprocess spawns and scrubs API keys across both log messages and full Python exception tracebacks in `subtrans.debug.log` and IPC payloads.
 
-### Key Highlights
-- **Zero External Python Packages (`Zero pip dependencies`):** Runs purely on the Python `3.8+` standard library (`urllib`, `json`, `ssl`, `subprocess`) — no `pip install` or virtual environment required.
-- **Strict 1-to-1 NDJSON Synchronization & 12-Cue Context:** Every cue is locked by its integer ID (`{"i": 42, "src": "..."}` → `{"i": 42, "t": "..."}`), preventing timing drift and merged lines. Maintains a **12-cue rolling context window** (`CONTEXT_WINDOW = 12`) for grammatical and gender consistency, recovers dropped interior cues via targeted micro-requests (`Micro-Patch`), and transparently reports the exact `untranslated_fallback_count` if any cue could not be patched.
-- **Pure-Dialogue SDH Filter & Smart Track Scoring:** Automatically prefers clean dialogue tracks over SDH/CC and skips bitmap tracks (Blu-ray PGS/VobSub). Strips `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues while preserving exact millisecond timestamps.
-- **Smart Checkpoint & Resume:** Pause or close `mpv` anytime; pressing `Ctrl+t` later validates already-translated cues by timestamp, restores recent dialogue context, and resumes from the exact next cue. Lazy output creation prevents leaving 0-byte `.srt` or stale `.partial` files on early errors.
-- **Two-Tier Circuit Breaker & Live Telemetry:** Permanently skips models on daily quota exhaustion (`PerDay`) or `404` for the session, while transient `500/502/503/504/529` errors trigger a temporary **180-second cooldown** so long films can recover the primary model once outages clear (default chain: `gemini-3-flash-preview`, `gemini-4-helium`, `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`). Displays live 1-second RPM cooldown countdowns on mpv's OSD.
-- **Dual Subtitles (`Alt+t`) & Optional `uosc` Integration:** Works seamlessly in stock `mpv`; when `uosc` is installed, adds an interactive menu and live status button.
-- **Built-in SRT/VTT/ASS & HTTP/HTTPS Parsers (No `ffmpeg` Needed for External Subs):** Reads local `.srt`, `.vtt`, `.ass`, `.ssa` files and remote `http://`/`https://` subtitle URLs (such as Stremio / Jellyfin / Plex, even without file extensions), with automatic ASS vector drawing (`\p1`) filtering, HTML error rejection, and strict pre-flight redirect validation. `ffmpeg` is only required for demuxing embedded tracks inside video containers.
-- **Multi-Language, Automatic RTL & Conservative Arabic Polish:** Defaults to natural cinematic Arabic with `U+200F (RLM)` marks and optional punctuation/dash polishing (`polish_arabic=yes`), and adapts cleanly to any target language (`dest_lang=Spanish`, French, Turkish, English, etc.).
+### Key v2.0 Highlights
+- **Zero External Python Packages (`Zero pip dependencies`):** Runs purely on the Python `3.8+` standard library (`urllib`, `json`, `ssl`, `subprocess`, `hashlib`) — no `pip install` or virtual environment required.
+- **Seek-Aware Live Priority & Automatic Backfill:** Jump anywhere in a movie and press `Ctrl+t` (or seek live mid-translation); the engine immediately translates from your current scene forward, writes chronologically sorted output atomically so `mpv` displays subtitles right away, and automatically backfills earlier scenes in the background.
+- **Automatic Native `.ass` Output for Anime (`output_format=auto`):** When the source track is `.ass` / `.ssa` (embedded or external), outputs native `.ar.ass` preserving `[Script Info]`, `[V4+ Styles]` (automatically upgrading legacy `Encoding=0` to Unicode `1` for proper Arabic `libass` shaping, plus optional `ass_arabic_font`), vector sign background drawings (`\p1`) with zero LLM token cost, and layout overrides (`\pos`, `\move`, `\fad`, `\an`).
+- **Zero-Call Folder-Scoped Series Glossary (`glossary_scope=folder`):** Automatically locks recurring character names, transliterations, and grammatical gender across episodes in the same folder with **zero extra API calls**, storing compact glossaries cleanly in `output_dir` cache without cluttering your series folder.
+- **Strict 1-to-1 NDJSON Synchronization & 12-Cue Context:** Every cue is locked by its integer ID (`{"i": 42, "src": "..."}` → `{"i": 42, "t": "..."}`), preventing timing drift and merged lines, recovering dropped interior cues via targeted `Micro-Patch` requests, and reporting the exact `untranslated_fallback_count`.
+- **Pure-Dialogue SDH Filter & Smart Legacy Encoding Detection:** Prefers clean dialogue tracks over SDH/CC, skips bitmap tracks (Blu-ray PGS/VobSub), strips `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues, and accurately detects `UTF-8`, `UTF-16` (with or without BOM), legacy Arabic `Windows-1256`, and Western `Windows-1252` without corrupting European or Arabic characters.
+- **Sparse Smart Checkpoint & Resume:** Pause or close `mpv` anytime; v2 sparse `.partial` checkpoints track out-of-order translated cues by source fingerprint and timestamp, resuming only untranslated gaps with zero 0-byte file leftovers.
+- **Fast-Rotating Two-Tier Circuit Breaker:** Permanently skips models on daily quota exhaustion (`PerDay`), `404`, or model-specific `400/422` errors, while per-minute `429 RPM` limits and transient `500–529` errors rotate **immediately with zero pause** to the next healthy fallback model and automatically return to the primary model once its cooldown expires (showing a live 1s OSD countdown only when all models are in cooldown).
+- **Smart Arabic Polish, Line Wrapping & Multilingual ISO 639-1/2 Support:** Applies `U+200F (RLM)` BiDi marks, Arabic punctuation (`؟`, `،`, `؛`), and automatic 2-line balanced wrapping for long single-line Arabic dialogue (`polish_arabic=yes`), while supporting any target language (`dest_lang=Spanish`, `French`, `German`, `Turkish`, `English`, etc.) with full 2-letter and 3-letter ISO 639-1/2 target-track exclusion.
 
 ---
 
@@ -192,7 +200,7 @@ Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`*
 
 1. **[mpv](https://mpv.io/)** `0.36+` (`uosc` is completely optional).
 2. **[Python](https://www.python.org/)** `3.8+` (or [`uv`](https://docs.astral.sh/uv/)) — standard library only.
-3. **[FFmpeg](https://ffmpeg.org/)** *(only required for embedded subtitle tracks inside `MKV/MP4` containers; not needed for external files or URLs)*.
+3. **[FFmpeg](https://ffmpeg.org/)** *(only required for demuxing embedded tracks inside `MKV/MP4` video containers or rare `.sub/.smi/.ttml` external files; **not needed** for external `.srt / .vtt / .ass / .ssa` files or `HTTP/HTTPS` subtitle URLs)*.
 4. A free **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/apikey) (or any OpenAI-compatible API key).
 
 ---
@@ -215,7 +223,8 @@ Your folder structure should look like:
 ├── scripts/
 │   └── llm-subtrans/
 │       ├── main.lua
-│       └── subtrans.py
+│       ├── subtrans.py
+│       └── LICENSE
 └── script-opts/
     └── llm_subtrans.conf
 ```
@@ -226,7 +235,7 @@ Your folder structure should look like:
 api_key=YOUR_GEMINI_API_KEY
 ```
 
-> **Alternatives without a `.conf` file:** Export `GEMINI_API_KEY` (or `GOOGLE_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `DEEPSEEK_API_KEY`) in your OS environment, or pass `--script-opts=llm_subtrans-api_key=...` safely (read via a short-lived ephemeral `--key-file` that is immediately deleted, with zero leakage into `mpv --log-file`). For non-Arabic target languages, set e.g. `dest_lang=Spanish` in `llm_subtrans.conf`.
+> **Safe alternatives without storing the key directly in `.conf`:** Export an OS environment variable in precedence order: `LLM_SUBTRANS_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, or `GROQ_API_KEY` — or point `api_key_file=/path/to/key.txt` to a local key file. *(Security note: Avoid passing raw key values directly on the `mpv` CLI via `--script-opts=llm_subtrans-api_key=...`, because `mpv` itself logs raw command-line arguments when `--log-file` is enabled; use `llm_subtrans.conf` or `api_key_file` instead.)*
 
 ---
 
@@ -236,7 +245,7 @@ These shortcuts work out of the box with no `input.conf` edits required:
 
 | Shortcut | Action |
 |---|---|
-| **`Ctrl+t`** | Start live translation / Pause / Smart Resume / Activate saved translation (press twice within 4s when already active to force re-translate) |
+| **`Ctrl+t`** | Start Seek-Aware live translation / Pause / Smart Resume / Activate saved translation (press twice within 4s when already active to force re-translate, backing up any pre-existing unmarked file in cache) |
 | **`Alt+t`** | Toggle **dual subtitles** (translated primary below + source secondary above) |
 | **`Ctrl+Shift+t`** | Open interactive `uosc` menu (when `uosc` is installed) or cycle configured models and persist selection |
 
@@ -252,7 +261,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 ```
 
 ### Add a Toolbar Button in `uosc` (Optional)
-If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtrans` to `controls=` in `script-opts/uosc.conf` to show a live progress badge button.
+If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtrans` to `controls=` in `script-opts/uosc.conf` to show a live progress badge button (detected automatically regardless of script load order).
 
 ---
 
@@ -261,40 +270,44 @@ If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtran
 | Option | Default | Description |
 |---|---|---|
 | `api_key` | *(empty — reads from env)* | Provider API key |
+| `api_key_file` | *(empty)* | Path to a file containing the API key (safe alternative to raw CLI flags) |
 | `dest_lang` | `Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)` | Target translation language & style |
-| `target_lang_code` | *(auto, e.g. `ar`)* | Language code used for the output suffix (`.ar.srt`) |
+| `target_lang_code` | *(auto, e.g. `ar`)* | Language code used for the output suffix (`.ar.srt` / `.ar.ass`) |
+| `output_format` | `auto` | Output format: `auto` (native `.ass` for `ASS/SSA` sources, `.srt` otherwise), `srt`, or `ass` |
+| `glossary_scope` | `folder` | Zero-call character/gender glossary scope: `folder` (shared across episodes in the same folder), `file`, or `off` |
+| `ass_arabic_font` | *(empty — keep style font)* | Optional font name applied to dialogue styles when outputting native `.ass` |
 | `model` | *(auto: `gemini-3-flash-preview`)* | Primary translation model |
 | `fallback_models` | *(auto Gemini chain: `3 Flash`, `4 Helium`, `3.1 / 3.5 Flash-Lite`, `4 Hydrogen`)* | Comma-separated ordered fallback models |
-| `base_url` | *(auto-detected from key)* | OpenAI-compatible base URL (supports `http://localhost:11434/v1` for keyless local Ollama) |
-| `first_batch_size` | `20` | First batch size so initial cues appear within seconds |
+| `base_url` | *(auto-detected from key prefix)* | OpenAI-compatible base URL (for DeepSeek keys in `.conf`, set `https://api.deepseek.com/v1`; for keyless local Ollama, `http://localhost:11434/v1`) |
+| `first_batch_size` | `20` | Initial (and post-seek) batch size so cues appear within seconds |
 | `batch_size` | `120` | Cue count per subsequent batch |
-| `strip_sdh` | `yes` | Remove `[sighs]`, `(whispers)`, `SPEAKER:`, `♪` music cues, and ASS vector drawings (`\p1`) |
-| `polish_arabic` | `yes` | Conservative Arabic polish: converts `?`, `,`, `;` adjacent to Arabic letters to `؟`, `،`, `؛`, normalizes dialogue dashes, and trims lone trailing periods (leaving `...`, decimals, URLs, and HTML tags untouched) |
-| `save_next_to_video` | `yes` | Save translated `.srt` next to the video (falls back to `output_dir` when read-only) |
-| `output_dir` | `~~/cache/llm_subtrans_subtitles` | Cache directory for IPC progress & `.partial` markers |
+| `strip_sdh` | `yes` | Remove `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues |
+| `polish_arabic` | `yes` | Conservative Arabic polish: converts `?`, `,`, `;` adjacent to Arabic letters to `؟`, `،`, `؛`, normalizes dialogue dashes, trims lone trailing periods, and wraps overly long single-line dialogue into 2 balanced lines |
+| `save_next_to_video` | `yes` | Save translated `.srt` / `.ass` next to the video (falls back to `output_dir` when read-only) |
+| `output_dir` | `~~/cache/llm_subtrans_subtitles` | Cache directory for IPC progress, `.partial` checkpoints, glossaries, and `.bak` backups |
 | `extra_prompt` | *(empty)* | Extra instructions appended to the system prompt |
 | `python_bin` / `ffmpeg_bin` | *(auto-detected)* | Custom path to Python/`uv` or `ffmpeg` if needed |
 | `skip_env_check` | `no` | Skip initial Python probing when `python_bin` is set explicitly |
-| `debug_log` | `no` | Write a sanitized diagnostic log (API keys redacted) to `subtrans.debug.log` inside `output_dir` |
+| `debug_log` | `no` | Write a fully sanitized diagnostic log (messages + tracebacks redacted) to `subtrans.debug.log` inside `output_dir` |
 
 ---
 
 ## 🩺 Troubleshooting & Notes
 
-- **Bitmap Blu-ray Subtitles (`PGS / VobSub`):** Raw Blu-ray rips sometimes contain image-only subtitles. If a text track also exists, the plugin selects it automatically; otherwise load any external `.srt` file and press `Ctrl+t`.
-- **Per-minute RPM cooldown notice:** Normal on Gemini's free tier when hitting requests-per-minute limits. A live countdown is shown and streaming resumes automatically while playback continues smoothly.
-- **Diagnostics & Bug Reports:** Set `debug_log=yes` in `llm_subtrans.conf` and attach `cache/llm_subtrans_subtitles/subtrans.debug.log`. API keys are redacted automatically, but **never attach `llm_subtrans.conf`** — and note that debug logs may contain media filenames or dialogue lines.
+- **Bitmap Blu-ray Subtitles (`PGS / VobSub`):** Raw Blu-ray rips sometimes contain image-only subtitles. If a text track also exists, the plugin selects it automatically; otherwise load any external `.srt` or `.ass` file and press `Ctrl+t`.
+- **Per-minute RPM rotation & cooldowns:** On Gemini's free tier, hitting `429 RPM` automatically rotates to the next fallback model without pausing your stream and returns to the primary model once its minute window resets. When using a single model, a live 1-second OSD countdown is displayed.
+- **Diagnostics & Bug Reports:** Set `debug_log=yes` in `llm_subtrans.conf` and attach `cache/llm_subtrans_subtitles/subtrans.debug.log`. API keys and tracebacks are redacted automatically, but **never attach `llm_subtrans.conf`** — and note that debug logs may contain media filenames or dialogue lines.
 
 ## 🗑️ Uninstall
 
-Delete `scripts/llm-subtrans`, `script-opts/llm_subtrans.conf` (and `cache/llm_subtrans_subtitles` if desired) from your `mpv` configuration folder. Previously generated `.srt` files next to your videos remain untouched.
+Delete `scripts/llm-subtrans`, `script-opts/llm_subtrans.conf` (and `cache/llm_subtrans_subtitles` if desired) from your `mpv` configuration folder. Previously generated `.srt` and `.ass` files next to your videos remain untouched.
 
 ---
 
 ## 📜 Credits & License
 
-- Inspired by the live subtitle streaming concept of [sorz/mpv-llm-subtrans](https://github.com/sorz/mpv-llm-subtrans), independently engineered from scratch as a zero-dependency NDJSON streaming engine.
+- Inspired by the live subtitle streaming concept of [sorz/mpv-llm-subtrans](https://github.com/sorz/mpv-llm-subtrans), independently engineered from scratch as a zero-dependency Seek-Aware NDJSON streaming engine.
 - Demo screenshots feature *Tears of Steel* — © Blender Foundation | [mango.blender.org](https://mango.blender.org/) (CC-BY 3.0).
-- Released under the [MIT License](LICENSE).
+- Released under the [MIT License](LICENSE). See [SECURITY.md](SECURITY.md) for credential safety details.
 
 </div>
