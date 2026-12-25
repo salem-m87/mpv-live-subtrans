@@ -38,6 +38,7 @@ import re
 import shutil
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -49,7 +50,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -166,7 +167,7 @@ POS_TAG_RE = re.compile(r"\{\\an[1-9]\}")
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
 ASS_LEADING_TAGS_RE = re.compile(r"^(\s*(?:\{\\[^}]*\}\s*)+)")
 ASS_POS_OR_MOVE_RE = re.compile(r"\\(?:pos|move|org)\s*\(", re.IGNORECASE)
-ASS_DRAWING_TAG_RE = re.compile(r"\{\\[^}]*\\p[1-9]\d*[^}]*\}", re.IGNORECASE)
+ASS_DRAWING_TAG_RE = re.compile(r"\{[^}]*\\p[1-9]\d*[^}]*\}", re.IGNORECASE)
 ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
 )
@@ -1500,18 +1501,32 @@ def decode_subtitle_bytes(raw: bytes) -> str:
         except UnicodeDecodeError:
             pass
 
-    if len(raw) >= 4 and (len(raw) % 2 == 0) and (b"\x00" in raw):
+    if len(raw) >= 4 and (len(raw) % 2 == 0):
         half = len(raw) // 2
         even_nuls = sum(1 for b in raw[0::2] if b == 0)
         odd_nuls = sum(1 for b in raw[1::2] if b == 0)
-        if odd_nuls > half * 0.28 and even_nuls < half * 0.08:
+        even_u16_hi = sum(1 for b in raw[0::2] if b in (0x00, 0x06))
+        odd_u16_hi = sum(1 for b in raw[1::2] if b in (0x00, 0x06))
+
+        def _valid_u16_text(candidate: str) -> bool:
+            return bool(candidate) and not any((ord(ch) < 32 and ch not in "\r\n\t") for ch in candidate)
+
+        if (odd_nuls > half * 0.16 and even_nuls < half * 0.05) or (
+            odd_u16_hi > half * 0.65 and even_u16_hi < half * 0.15
+        ):
             try:
-                return raw.decode("utf-16-le")
+                cand = raw.decode("utf-16-le")
+                if _valid_u16_text(cand):
+                    return cand
             except UnicodeDecodeError:
                 pass
-        elif even_nuls > half * 0.28 and odd_nuls < half * 0.08:
+        elif (even_nuls > half * 0.16 and odd_nuls < half * 0.05) or (
+            even_u16_hi > half * 0.65 and odd_u16_hi < half * 0.15
+        ):
             try:
-                return raw.decode("utf-16-be")
+                cand = raw.decode("utf-16-be")
+                if _valid_u16_text(cand):
+                    return cand
             except UnicodeDecodeError:
                 pass
 
@@ -1654,6 +1669,8 @@ def parse_ass_ssa_fallback(text: str) -> Iterator[DialogueCue]:
         pos_tag = pos_m.group(0) if pos_m else ""
         raw_txt = re.sub(r"\{\\i1\}", "<i>", raw_txt, flags=re.IGNORECASE)
         raw_txt = re.sub(r"\{\\i0\}", "</i>", raw_txt, flags=re.IGNORECASE)
+        # Strip non-\an ASS override tags in SRT fallback so raw `{\pos...\fad...\b1}` never leak
+        raw_txt = ASS_TAG_RE.sub(lambda m: m.group(0) if POS_TAG_RE.fullmatch(m.group(0)) else "", raw_txt)
         raw_txt = raw_txt.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
         text_lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
         if text_lines and not is_ass_vector_drawing(text_lines):
@@ -1903,10 +1920,13 @@ def fetch_http_subtitle(url: str, cache_dir: Optional[Path] = None) -> Tuple[byt
 
 
 def looks_like_ass_text(text: str, ext_hint: str = "") -> bool:
-    if ext_hint.lower() in (".ass", ".ssa"):
+    """Checks actual subtitle content for ASS/SSA structure (never blindly trusts a misnamed extension)."""
+    head_low = text[:4096].lstrip("\ufeff").lstrip().lower()
+    if head_low.startswith("[script info]"):
         return True
-    head_low = text[:2048].lstrip("\ufeff").lstrip().lower()
-    return head_low.startswith("[script info]") or ("\n[events]" in head_low and "\ndialogue:" in head_low)
+    if "[events]" in head_low and "dialogue:" in head_low:
+        return True
+    return False
 
 
 def read_external_subtitle(
@@ -1921,10 +1941,57 @@ def read_external_subtitle(
         if looks_like_ass_text(text, url_ext):
             yield from parse_ass_ssa_fallback(text)
             return
-        if "-->" not in text:
-            raise RuntimeError("محتوى الرابط لا يبدو بصيغة ترجمة مدعومة (SRT/VTT/ASS).")
-        yield from read_srt_vtt_stream(StringIO(text))
-        return
+        if "-->" in text:
+            yield from read_srt_vtt_stream(StringIO(text))
+            return
+        head_low = text[:512].lstrip("\ufeff").lstrip().lower()
+        is_ff_remote = (
+            url_ext in FFMPEG_ONLY_SUB_EXTS
+            or head_low.startswith(("<sami", "<tt", "<?xml", "{"))
+        )
+        if is_ff_remote:
+            if not ffmpeg_bin:
+                raise RuntimeError(
+                    f"صيغة رابط الترجمة ({url_ext or 'remote'}) تتطلب تثبيت أداة ffmpeg لتحويلها."
+                )
+            tmp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    prefix="mpv_subtrans_http_",
+                    suffix=url_ext or ".sub",
+                    dir=str(cache_dir) if cache_dir is not None else None,
+                    delete=False,
+                ) as tf:
+                    tf.write(raw)
+                    tmp_path = Path(tf.name)
+                cmd_args = [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(tmp_path),
+                    "-f",
+                    "srt",
+                    "-",
+                ]
+                converted = list(stream_ffmpeg_srt(cmd_args))
+                if converted:
+                    yield from converted
+                    return
+                raise RuntimeError(f"لم يتم العثور على أسطر قابلة للقراءة في رابط الترجمة ({url_ext or 'remote'}).")
+            except RuntimeError:
+                raise
+            except Exception as err:
+                raise RuntimeError(f"تعذّر تحويل رابط الترجمة ({url_ext or 'remote'}) عبر ffmpeg: {err}") from err
+            finally:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        raise RuntimeError("محتوى الرابط لا يبدو بصيغة ترجمة مدعومة (SRT/VTT/ASS).")
 
     ext = Path(path).suffix.lower()
     if ext in (".srt", ".vtt"):
@@ -2090,26 +2157,26 @@ def resolve_glossary_path(cfg: "CLIConfig", cache_dir: Path) -> Optional[Path]:
     if scope == "off":
         return None
 
+    lang_key = (cfg.resolved_dest_lang or "").strip().lower()
     scope_seed = ""
     if scope == "file":
         scope_seed = normalize_fs_path_for_compare(cfg.video_url or cfg.subtitle_url or cfg.output_path)
     else:
-        # Folder scope: episodes inside the same directory automatically share character names & gender!
+        # Folder scope for local series directories; remote streams (`http://`, `https://`, `edl://`)
+        # always scope to the exact full URL (including query string) to avoid cross-video leakage.
         for candidate in (cfg.video_url, cfg.subtitle_url, cfg.output_path):
             if not candidate:
                 continue
-            if is_http_url(candidate):
-                sp = urllib.parse.urlsplit(candidate)
-                parent_url_dir = str(Path(urllib.parse.unquote(sp.path)).parent).replace("\\", "/")
-                scope_seed = f"{sp.scheme.lower()}://{sp.netloc.lower()}{parent_url_dir}"
+            if "://" in candidate:
+                scope_seed = f"url:{candidate.strip()}"
                 break
-            if "://" not in candidate:
-                scope_seed = normalize_fs_path_for_compare(str(Path(candidate).parent))
-                break
+            scope_seed = f"dir:{normalize_fs_path_for_compare(str(Path(candidate).parent))}"
+            break
 
     if not scope_seed:
         return None
-    digest = hashlib.sha256(scope_seed.encode("utf-8")).hexdigest()[:14]
+    full_seed = f"{lang_key}|{scope_seed}"
+    digest = hashlib.sha256(full_seed.encode("utf-8")).hexdigest()[:14]
     return cache_dir / f".glossary_{digest}.json"
 
 
@@ -2156,25 +2223,30 @@ def build_glossary_section(glossary: Dict[str, str]) -> str:
     return "\n".join(rows)
 
 
-def compute_cues_fingerprint(cues: List[DialogueCue]) -> str:
+def compute_cues_fingerprint(cues: List[DialogueCue], dest_lang: str = "") -> str:
+    """Computes a full-content SHA-256 fingerprint across all cues (seq, timestamp, and text) + dest_lang."""
     if not cues:
         return "empty"
-    raw = f"{len(cues)}|{cues[0].time_line}|{cues[-1].time_line}|{cues[len(cues) // 2].time_line}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha256()
+    h.update(f"v3|{len(cues)}|{(dest_lang or '').strip().lower()}\n".encode("utf-8"))
+    for c in cues:
+        h.update(f"{c.seq}|{c.time_line}|{'/'.join(c.text_lines)}\n".encode("utf-8"))
+    return h.hexdigest()[:20]
 
 
 def load_sparse_checkpoint(
     checkpoint_path: Path,
     all_cues: List[DialogueCue],
+    dest_lang: str = "",
 ) -> Tuple[Dict[int, DialogueCue], Set[int]]:
     if not checkpoint_path.is_file() or not all_cues:
         return {}, set()
     try:
         raw = checkpoint_path.read_text(encoding="utf-8")
         data = json.loads(raw)
-        if not isinstance(data, dict) or data.get("version") != 2:
+        if not isinstance(data, dict) or data.get("version") != 3:
             return {}, set()
-        if data.get("fingerprint") != compute_cues_fingerprint(all_cues):
+        if data.get("fingerprint") != compute_cues_fingerprint(all_cues, dest_lang):
             return {}, set()
 
         cue_by_seq = {c.seq: c for c in all_cues}
@@ -2205,7 +2277,7 @@ def save_sparse_checkpoint(
     if not completed_map:
         return
     payload = {
-        "version": 2,
+        "version": 3,
         "updated_at": int(time.time()),
         "fingerprint": fingerprint,
         "fallback_seqs": sorted(fallback_seqs),
@@ -2452,6 +2524,19 @@ def stream_ndjson_with_patience(
                     wait_s,
                 )
                 sleep_with_live_countdown(wait_s, reporter, current_model)
+
+                # Re-check if an earlier higher-priority model's temporary cooldown expired while we waited (N5)
+                now_after = time.monotonic()
+                for earlier in model_chain:
+                    if earlier == current_model:
+                        break
+                    if earlier not in exhausted_models and cooldowns.get(earlier, 0.0) <= now_after:
+                        if earlier not in candidates[m_idx + 1 :]:
+                            candidates.insert(m_idx + 1, earlier)
+                            has_next_model = True
+                        break
+                if has_next_model and candidates[m_idx + 1] != current_model and cooldowns.get(candidates[m_idx + 1], 0.0) <= now_after:
+                    break
 
     raise RuntimeError(f"تعذّر إكمال الترجمة عبر سلسلة النماذج المحددة: {last_err}")
 
@@ -2864,17 +2949,29 @@ def resolve_api_credentials(
     detected_base: Optional[str] = None
     detected_model: Optional[str] = None
 
-    for profile in PROVIDER_PROFILES:
-        if matched_env_name in profile.env_vars and matched_env_name != "OPENAI_API_KEY":
-            detected_base = profile.base_url
-            detected_model = profile.default_model
-            break
-        if any(key.startswith(pref) for pref in profile.key_prefixes):
-            detected_base = profile.base_url
-            detected_model = profile.default_model
-            break
+    # Prefer explicit base_url host matching before generic key-prefix matching (N8)
+    clean_explicit_base = explicit_base_url.strip()
+    if clean_explicit_base:
+        low_base = clean_explicit_base.lower()
+        for profile in PROVIDER_PROFILES:
+            prof_host = (urllib.parse.urlsplit(profile.base_url).hostname or "").lower()
+            if prof_host and prof_host in low_base:
+                detected_base = clean_explicit_base
+                detected_model = profile.default_model
+                break
 
-    base_url = explicit_base_url.strip() or detected_base or PROVIDER_PROFILES[0].base_url
+    if detected_model is None:
+        for profile in PROVIDER_PROFILES:
+            if matched_env_name in profile.env_vars and matched_env_name != "OPENAI_API_KEY":
+                detected_base = profile.base_url
+                detected_model = profile.default_model
+                break
+            if any(key.startswith(pref) for pref in profile.key_prefixes):
+                detected_base = profile.base_url
+                detected_model = profile.default_model
+                break
+
+    base_url = clean_explicit_base or detected_base or PROVIDER_PROFILES[0].base_url
     model = explicit_model.strip() or detected_model or PROVIDER_PROFILES[0].default_model
     return key, base_url, model
 
@@ -3191,8 +3288,8 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             except Exception as err:
                 if (cfg.output_format or "auto").lower() == "ass":
                     raise
-                logging.warning("Embedded ASS extraction failed (%s); falling back to SRT mode.", err)
-                effective_format = "srt"
+                logging.warning("Embedded ASS extraction failed (%s); falling back to SRT cue extraction wrapped as ASS.", err)
+                raw_ass_text = None
 
         if effective_format == "ass":
             if raw_ass_text is not None:
@@ -3204,7 +3301,15 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                 )
                 all_cues = ass_doc.cues
             else:
-                raw_iter = read_external_subtitle(cfg.subtitle_url, ffmpeg_bin, cache_dir=cache_dir)
+                if cfg.subtitle_url:
+                    raw_iter = read_external_subtitle(cfg.subtitle_url, ffmpeg_bin, cache_dir=cache_dir)
+                else:
+                    raw_iter = extract_embedded_subtitle(
+                        ffmpeg_bin=ffmpeg_bin,
+                        video_url=cfg.video_url,
+                        sub_track_id=cfg.sub_track_id,
+                        ff_index=cfg.ff_index,
+                    )
                 all_cues = list(filter_pure_dialogue_stream(raw_iter, strip_sdh=strip_sdh))
                 ass_doc = AssDocument.from_cues(all_cues, arabic_font=cfg.ass_arabic_font.strip())
 
@@ -3225,14 +3330,14 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
 
     total_cues = len(all_cues)
     reporter.total_count = total_cues
-    fingerprint = compute_cues_fingerprint(all_cues)
+    fingerprint = compute_cues_fingerprint(all_cues, dest_lang)
     preexisting_unmarked_file = out_path.is_file() and not partial_marker.is_file()
 
     completed_map: Dict[int, DialogueCue] = {}
     fallback_seqs: Set[int] = set()
 
     if not cfg.force_restart:
-        completed_map, fallback_seqs = load_sparse_checkpoint(partial_marker, all_cues)
+        completed_map, fallback_seqs = load_sparse_checkpoint(partial_marker, all_cues, dest_lang)
         if not completed_map and out_path.is_file():
             existing_tr = load_existing_translated_cues(out_path)
             completed_map, fallback_seqs = match_resumable_any_order(

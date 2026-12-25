@@ -2,6 +2,17 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.1] - 2026-12-25
+
+### Fixed
+- **Full-content checkpoint fingerprint (`N1`):** Upgraded sparse `.partial` checkpoints to v3 with a SHA-256 hash spanning every cue (`seq`, `time_line`, and source text) plus `dest_lang`, preventing stale resume restoration if an interior subtitle line or target language changed.
+- **Safe `output_format=auto` ASS fallback & content-based ASS detection (`N2`, `N7`):** `looks_like_ass_text()` now inspects actual subtitle content instead of blindly trusting a `.ass` extension, and embedded ASS extraction failures under `auto` wrap fallback SRT cues via `AssDocument.from_cues()` so a `.ar.ass` output file is always valid ASS syntax.
+- **Scoped glossary isolation (`N3`):** Included `dest_lang` in the glossary hash seed and isolated remote URLs (`http://`, `https://`, `edl://`) to per-URL scope so unrelated web streams or different target languages never cross-contaminate glossaries while local series folders keep automatic episode sharing.
+- **Remote `.sub/.smi/.ttml` HTTP conversion via `ffmpeg` (`N4`):** HTTP subtitle links in `ffmpeg`-only formats now convert through a temporary file when `ffmpeg` is available and report a clear `ffmpeg` requirement error when absent.
+- **Bare `{\p1}` ASS vector drawing detection & SRT fallback cleanup (`N10`):** Fixed `ASS_DRAWING_TAG_RE` to match bare `{\p1}` and `{\p1\an7}` (not only tags preceded by another override), and stripped non-`\an` ASS override tags in `parse_ass_ssa_fallback`.
+- **Dynamic cooldown re-check, BOM-less UTF-16 Arabic, CLI `--base-url` inference, `persist_conf_key` BOM/spacing, and `--extra-prompt=` (`N5`, `N6`, `N8`, `N9`, `N11`):** Re-evaluates recovered primary models during retry waits, detects BOM-less UTF-16 pure/long Arabic text, prefers explicit `--base-url` host over `sk-` prefix in CLI mode, strips UTF-8 BOM and matches spaced `key = val` in Lua `persist_conf_key`, and passes `--extra-prompt=...` safely.
+- Expanded automated tests to **36 Python/mpv tests + 8 Lua behavioral suites**.
+
 ## [v2.0.0] - 2026-12-25
 
 ### Added

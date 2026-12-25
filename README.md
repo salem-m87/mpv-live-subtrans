@@ -6,7 +6,7 @@
 <p dir="ltr"><strong>Zero-Dependency Seek-Aware Live Streaming AI Subtitle Translator for <a href="https://mpv.io/">mpv</a></strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-0A7EA4.svg)](../../releases/latest)
+[![Version: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-0A7EA4.svg)](../../releases/latest)
 [![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B%20(Zero%20Deps)-3776AB.svg)](https://www.python.org/)
 [![mpv 0.36+](https://img.shields.io/badge/mpv-0.36%2B-67216F.svg)](https://mpv.io/)
 [![Tests](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml/badge.svg)](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml)
@@ -54,7 +54,7 @@
 
 1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.36+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
 2. **بيئة [Python](https://www.python.org/)** بالإصدار <span dir="ltr">`3.8+`</span> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)) — المكتبة القياسية فقط.
-3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل حاويات الفيديو <span dir="ltr">`MKV/MP4`</span> أو تحويل صيغ <span dir="ltr">`.sub/.smi/.ttml`</span> النادرة؛ **غير مطلوبة** لملفات <span dir="ltr">`.srt / .vtt / .ass / .ssa`</span> الخارجية أو روابط <span dir="ltr">`HTTP/HTTPS`</span>)*.
+3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل حاويات الفيديو <span dir="ltr">`MKV/MP4`</span> أو تحويل صيغ <span dir="ltr">`.sub/.smi/.ttml`</span> النادرة محلياً أو عبر الروابط؛ **غير مطلوبة** لملفات وروابط <span dir="ltr">`.srt / .vtt / .ass / .ssa`</span>)*.
 4. **مفتاح <span dir="ltr">Gemini API</span>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
 
 ---
@@ -200,7 +200,7 @@ Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`*
 
 1. **[mpv](https://mpv.io/)** `0.36+` (`uosc` is completely optional).
 2. **[Python](https://www.python.org/)** `3.8+` (or [`uv`](https://docs.astral.sh/uv/)) — standard library only.
-3. **[FFmpeg](https://ffmpeg.org/)** *(only required for demuxing embedded tracks inside `MKV/MP4` video containers or rare `.sub/.smi/.ttml` external files; **not needed** for external `.srt / .vtt / .ass / .ssa` files or `HTTP/HTTPS` subtitle URLs)*.
+3. **[FFmpeg](https://ffmpeg.org/)** *(only required for demuxing embedded tracks inside `MKV/MP4` video containers or rare `.sub/.smi/.ttml` files/URLs; **not needed** for `.srt / .vtt / .ass / .ssa` local files or `HTTP/HTTPS` URLs)*.
 4. A free **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/apikey) (or any OpenAI-compatible API key).
 
 ---

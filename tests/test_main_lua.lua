@@ -204,7 +204,7 @@ local function run_test(name, fn)
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.0.0", "VERSION")
+    assert_eq(mod.VERSION, "2.0.1", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -317,6 +317,38 @@ run_test("test_utf8_bom_conf_and_osd_rlm", function()
     assert_true(mock_state.last_osd.text:find("\226\128\143", 1, true) ~= nil, "RLM mark present")
     assert_true(mock_state.observed["user-data/uosc/version"] ~= nil, "uosc property observer registered")
     assert_true(mock_state.events["seek"] ~= nil, "live seek listener registered")
+end)
+
+run_test("test_persist_conf_key_bom_and_spaces_N9", function()
+    local tmp_base = os.tmpname()
+    os.remove(tmp_base)
+    local orig_cmd = mock_mp.command_native
+    local tmp_dir = norm_slash(tmp_base):match("^(.*)/[^/]+$") or "."
+    local conf_file = tmp_dir .. "/llm_subtrans.conf"
+    mock_state.dirs[tmp_dir] = true
+    mock_mp.command_native = function(cmd)
+        if type(cmd) == "table" and cmd[1] == "expand-path" and cmd[2] == "~~/script-opts" then
+            return tmp_dir
+        end
+        return orig_cmd(cmd)
+    end
+    local f = io.open(conf_file, "wb")
+    assert_true(f ~= nil, "write temp conf")
+    f:write("\239\187\191model = old-model\r\nstrip_sdh=yes\r\n")
+    f:close()
+
+    mod.persist_conf_key("model", "gemini-4-helium")
+    mock_mp.command_native = orig_cmd
+
+    local rf = io.open(conf_file, "rb")
+    assert_true(rf ~= nil, "read updated conf")
+    local updated = rf:read("*a") or ""
+    rf:close()
+    os.remove(conf_file)
+
+    assert_true(updated:sub(1, 3) ~= "\239\187\191", "BOM must be stripped on persist")
+    assert_true(updated:find("model=gemini-4-helium", 1, true) ~= nil, "new model written")
+    assert_true(updated:find("old-model", 1, true) == nil, "old model must not be duplicated")
 end)
 
 io.stdout:write(string.format("All %d Lua behavioral tests PASSED.\n", tests_run))

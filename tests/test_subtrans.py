@@ -1204,5 +1204,111 @@ class V200FeatureAndAuditTests(unittest.TestCase):
             server.server_close()
 
 
+class V201PolishAndEdgeTests(unittest.TestCase):
+    def test_checkpoint_fingerprint_detects_interior_text_and_lang_change_N1(self) -> None:
+        cues_a = [
+            subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["Start."]),
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["Original interior text."]),
+            subtrans.DialogueCue(3, "00:00:05,000 --> 00:00:06,000", ["Middle."]),
+            subtrans.DialogueCue(4, "00:00:07,000 --> 00:00:08,000", ["End."]),
+        ]
+        cues_edited = [
+            cues_a[0],
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["MODIFIED interior text!"]),
+            cues_a[2],
+            cues_a[3],
+        ]
+        fp_a = subtrans.compute_cues_fingerprint(cues_a, "Arabic")
+        fp_edited = subtrans.compute_cues_fingerprint(cues_edited, "Arabic")
+        fp_es = subtrans.compute_cues_fingerprint(cues_a, "Spanish")
+        self.assertNotEqual(fp_a, fp_edited, "Interior text edit must change checkpoint fingerprint!")
+        self.assertNotEqual(fp_a, fp_es, "Target language change must change checkpoint fingerprint!")
+
+        with tempfile.TemporaryDirectory() as td:
+            ckpt = Path(td) / "ep.srt.partial"
+            subtrans.save_sparse_checkpoint(
+                ckpt,
+                fp_a,
+                {1: subtrans.DialogueCue(1, cues_a[0].time_line, ["البداية"])},
+                set(),
+            )
+            restored_same, _ = subtrans.load_sparse_checkpoint(ckpt, cues_a, "Arabic")
+            restored_mod, _ = subtrans.load_sparse_checkpoint(ckpt, cues_edited, "Arabic")
+            self.assertEqual(len(restored_same), 1)
+            self.assertEqual(restored_mod, {}, "Edited source must invalidate stale checkpoint!")
+
+    def test_glossary_isolates_urls_and_dest_lang_N3(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            base_kw = dict(
+                model="m", fallback_models="", base_url="", ffmpeg_bin="", sub_track_id=0, ff_index=-1,
+                subtitle_url="", batch_size=20, first_batch_size=10, output_path=str(cache / "out.srt"),
+                ipc_path=str(cache / "ipc"), extra_prompt="", strip_sdh="yes", force_restart=False,
+                glossary_scope="folder",
+            )
+            yt1 = subtrans.CLIConfig(video_url="https://www.youtube.com/watch?v=AAA", dest_lang="Arabic", **base_kw)
+            yt2 = subtrans.CLIConfig(video_url="https://www.youtube.com/watch?v=BBB", dest_lang="Arabic", **base_kw)
+            yt1_es = subtrans.CLIConfig(video_url="https://www.youtube.com/watch?v=AAA", dest_lang="Spanish", **base_kw)
+            self.assertNotEqual(
+                subtrans.resolve_glossary_path(yt1, cache),
+                subtrans.resolve_glossary_path(yt2, cache),
+                "Different YouTube watch URLs must NOT share a glossary!",
+            )
+            self.assertNotEqual(
+                subtrans.resolve_glossary_path(yt1, cache),
+                subtrans.resolve_glossary_path(yt1_es, cache),
+                "Different dest_lang must NOT share a glossary!",
+            )
+
+    def test_bare_p1_drawing_and_fake_ass_content_detection_N7_N10(self) -> None:
+        self.assertTrue(subtrans.ASS_DRAWING_TAG_RE.search(r"{\p1}m 0 0 l 10 0 10 10"))
+        self.assertTrue(subtrans.ASS_DRAWING_TAG_RE.search(r"{\p1\an7}m 0 0 l 10 0 10 10"))
+        self.assertTrue(subtrans.ASS_DRAWING_TAG_RE.search(r"{\pos(10,10)\p1}m 0 0 l 10 0 10 10"))
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_ass = Path(td) / "misnamed.ass"
+            fake_ass.write_text("1\n00:00:01,000 --> 00:00:03,000\nActually SRT content!\n", encoding="utf-8")
+            self.assertFalse(subtrans.looks_like_ass_text(fake_ass.read_text(encoding="utf-8"), ".ass"))
+            cues = list(subtrans.read_external_subtitle(str(fake_ass), ffmpeg_bin=None))
+            self.assertEqual(len(cues), 1)
+            self.assertEqual(cues[0].text_lines, ["Actually SRT content!"])
+
+    def test_bomless_utf16_pure_arabic_and_base_url_model_inference_N6_N8(self) -> None:
+        pure_ar = "مرحبا بكم في هذا المكان الجميل"
+        long_ar = " ".join(["هذه جملة عربية طويلة جداً للاختبار"] * 10)
+        for sample in (pure_ar, long_ar):
+            self.assertEqual(subtrans.decode_subtitle_bytes(sample.encode("utf-16-le")), sample)
+            self.assertEqual(subtrans.decode_subtitle_bytes(sample.encode("utf-16-be")), sample)
+
+        # N8: explicit DeepSeek base_url with `sk-` key and no --model must infer `deepseek-chat`, NOT `gpt-4o-mini`
+        _, base, model = subtrans.resolve_api_credentials(
+            "https://api.deepseek.com/v1", "", explicit_key="sk-deepseek1234567890"
+        )
+        self.assertEqual(base, "https://api.deepseek.com/v1")
+        self.assertEqual(model, "deepseek-chat")
+
+    def test_http_remote_smi_requires_ffmpeg_N4(self) -> None:
+        class SmiHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"<SAMI><BODY><SYNC Start=1000><P>Hello</P></SYNC></BODY></SAMI>")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SmiHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/sub.smi", ffmpeg_bin=None))
+            self.assertIn("ffmpeg", str(ctx.exception))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

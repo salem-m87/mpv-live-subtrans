@@ -1,5 +1,5 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
--- Version: 2.0.0
+-- Version: 2.0.1
 -- License: MIT
 --
 -- Key v2.0 features:
@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.0.0"
+local VERSION = "2.0.1"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -528,25 +528,37 @@ local function persist_conf_key(key_name, new_val)
     ensure_directory(script_opts_dir)
 
     local conf_path = utils.join_path(script_opts_dir, CONF_NAME .. ".conf")
-    local content = ""
+    local raw_content = ""
     local f = io.open(conf_path, "rb")
     if f then
-        content = f:read("*a") or ""
+        raw_content = f:read("*a") or ""
         f:close()
     end
 
+    local eol = raw_content:find("\r\n", 1, true) and "\r\n" or "\n"
+    local content = strip_utf8_bom(raw_content)
     local safe_key = escape_lua_pattern(key_name)
-    local safe_val = tostring(new_val):gsub("%%", "%%%%")
+    local replacement_line = key_name .. "=" .. tostring(new_val)
 
-    local updated, count = content:gsub("(\n" .. safe_key .. "=)[^\r\n]*", "%1" .. safe_val, 1)
-    if count == 0 then
-        updated, count = content:gsub("(^" .. safe_key .. "=)[^\r\n]*", "%1" .. safe_val, 1)
+    local lines = {}
+    local replaced = false
+    for line in (content .. "\n"):gmatch("(.-)\r?\n") do
+        if not replaced and line:match("^%s*" .. safe_key .. "%s*=") then
+            lines[#lines + 1] = replacement_line
+            replaced = true
+        else
+            lines[#lines + 1] = line
+        end
     end
-    if count == 0 then
-        local sep = (content ~= "" and not content:match("[\r\n]$")) and "\n" or ""
-        updated = content .. sep .. key_name .. "=" .. tostring(new_val) .. "\n"
+    -- Remove trailing synthetic empty element if original content ended with newline
+    if #lines > 0 and lines[#lines] == "" then
+        lines[#lines] = nil
+    end
+    if not replaced then
+        lines[#lines + 1] = replacement_line
     end
 
+    local updated = table.concat(lines, eol) .. eol
     local out = io.open(conf_path, "wb")
     if out then
         out:write(updated)
@@ -1370,7 +1382,7 @@ local function llm_subtrans_translate(opts_override)
         "--batch-size", tostring(options.batch_size),
         "--first-batch-size", tostring(options.first_batch_size),
         "--dest-lang", options.dest_lang,
-        "--extra-prompt", options.extra_prompt,
+        "--extra-prompt=" .. tostring(options.extra_prompt or ""),
         "--output-path", out_path,
         "--output-format", out_fmt,
         "--ipc-path", ipc_path,
@@ -1896,6 +1908,7 @@ if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
         resolve_api_key_and_provider = resolve_api_key_and_provider,
         sort_python_dirs_desc = sort_python_dirs_desc,
         read_conf_api_key = read_conf_api_key,
+        persist_conf_key = persist_conf_key,
         compute_target_paths = compute_target_paths,
         cleanup_ipc_files = cleanup_ipc_files,
         osd_ar = osd_ar,
