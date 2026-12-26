@@ -6,7 +6,7 @@
 <p dir="ltr"><strong>Zero-Dependency Seek-Aware Live Streaming AI Subtitle Translator for <a href="https://mpv.io/">mpv</a></strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-0A7EA4.svg)](../../releases/latest)
+[![Release](https://img.shields.io/github/v/release/salem-m87/mpv-live-subtrans?color=0A7EA4&label=Release)](../../releases/latest)
 [![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B%20(Zero%20Deps)-3776AB.svg)](https://www.python.org/)
 [![mpv 0.36+](https://img.shields.io/badge/mpv-0.36%2B-67216F.svg)](https://mpv.io/)
 [![Tests](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml/badge.svg)](https://github.com/salem-m87/mpv-live-subtrans/actions/workflows/tests.yml)
@@ -162,6 +162,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 
 - **ترجمات Blu-ray الصورية (<span dir="ltr">`PGS / VobSub`</span>):** بعض نسخ Blu-ray الخام تحتوي على ترجمة كصور نقطية وليس كنص؛ إذا كان في الفيلم مسار نصي آخر سيتحول إليه السكربت تلقائياً، أما إن كان صورياً بالكامل فأضف أي ملف <span dir="ltr">`.srt`</span> أو <span dir="ltr">`.ass`</span> خارجي للفيديو ثم اضغط <span dir="ltr">`Ctrl+t`</span>.
 - **تدوير حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>):** في الخطة المجانية لـ Gemini، ينتقل المحرك فوراً للنموذج التالي في السلسلة بدون توقف البث ويعود للنموذج الأساسي بعد انتهاء دقيقة التهدئة؛ وإذا كنت تستخدم نموذجاً واحداً فقط يعرض عداداً تنازلياً حياً بالثانية ويستأنف تلقائياً.
+- **إذا تغيّر اسم نموذج <span dir="ltr">Gemini</span> أو ظهر خطأ <span dir="ltr">`404`</span>:** يتجاوز قاطع الدائرة النموذج غير المتاح تلقائياً نحو التالي في السلسلة، ويمكنك في أي وقت تحديد أسماء النماذج الحالية من [Google AI Studio](https://aistudio.google.com/) عبر ضبط <span dir="ltr">`model=`</span> و <span dir="ltr">`fallback_models=`</span> داخل <span dir="ltr">`script-opts/llm_subtrans.conf`</span> دون انتظار تحديث الإضافة.
 - **التشخيص والإبلاغ عن مشكلة:** فعّل <span dir="ltr">`debug_log=yes`</span> في <span dir="ltr">`llm_subtrans.conf`</span> وأرفق ملف <span dir="ltr">`cache/llm_subtrans_subtitles/subtrans.debug.log`</span> مع البلاغ. المحرك يطمس مفتاح الـ API من الرسائل والتتبعات تلقائياً، لكن **لا ترفق ملف <span dir="ltr">`llm_subtrans.conf`</span> أبداً**، واعلم أن السجل قد يحتوي على أسماء الملفات أو بعض أسطر الحوار.
 
 ## 🗑️ الإزالة
@@ -296,6 +297,7 @@ If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtran
 
 - **Bitmap Blu-ray Subtitles (`PGS / VobSub`):** Raw Blu-ray rips sometimes contain image-only subtitles. If a text track also exists, the plugin selects it automatically; otherwise load any external `.srt` or `.ass` file and press `Ctrl+t`.
 - **Per-minute RPM rotation & cooldowns:** On Gemini's free tier, hitting `429 RPM` automatically rotates to the next fallback model without pausing your stream and returns to the primary model once its minute window resets. When using a single model, a live 1-second OSD countdown is displayed.
+- **If a Gemini model name changes (`HTTP 404`):** The circuit breaker automatically skips unavailable models and rotates to the next fallback. You can override `model=` and `fallback_models=` anytime in `script-opts/llm_subtrans.conf` using any current model ID from [Google AI Studio](https://aistudio.google.com/) without waiting for a plugin update.
 - **Diagnostics & Bug Reports:** Set `debug_log=yes` in `llm_subtrans.conf` and attach `cache/llm_subtrans_subtitles/subtrans.debug.log`. API keys and tracebacks are redacted automatically, but **never attach `llm_subtrans.conf`** — and note that debug logs may contain media filenames or dialogue lines.
 
 ## 🗑️ Uninstall

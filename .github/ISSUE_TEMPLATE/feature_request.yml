@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a new feature or enhancement for mpv-live-subtrans
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+      description: Describe the viewing workflow or limitation you ran into.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you expect this feature to behave in mpv / uosc / llm_subtrans.conf?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Additional context (optional)
+      description: Any examples, subtitle formats, or provider details.
