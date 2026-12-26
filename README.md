@@ -21,7 +21,7 @@
 
 | <img src="images/01-live-streaming.jpg" alt="Live translation completed with Gemini 4 Helium" width="100%"> | <img src="images/02-dual-subtitles.jpg" alt="Dual subtitles mode (Alt+t)" width="100%"> |
 | :---: | :---: |
-| *البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (`Ctrl+t`)* | *وضع الترجمة المزدوجة (`Alt+t`)* |
+| *البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (<span dir="ltr">`Ctrl+t`</span>)* | *وضع الترجمة المزدوجة (<span dir="ltr">`Alt+t`</span>)* |
 
 <p align="center"><sub><i>ملاحظة: اللقطات ملتقطة بخط ترجمة عربي مخصّص في <code>mpv.conf</code> — Note: Demo captured with a custom Arabic subtitle font in <code>mpv.conf</code>.</i></sub></p>
 
@@ -31,7 +31,7 @@
 
 ## 🎬 نظرة عامة
 
-**`mpv-live-subtrans`** هو إضافة مستقلة ومتكاملة لمشغّل `mpv` تترجم مسارات الترجمة (المدمجة داخل الفيديو أو الخارجية أو عبر روابط الشبكة) **أثناء المشاهدة في الوقت الفعلي (<span dir="ltr">Live Streaming</span>)** باستخدام نماذج **<span dir="ltr">Google Gemini</span>** افتراضياً، أو أي مزوّد متوافق مع واجهة <span dir="ltr">OpenAI</span> (مثل <span dir="ltr">OpenAI</span> و <span dir="ltr">OpenRouter</span> و <span dir="ltr">Groq</span> و <span dir="ltr">DeepSeek</span> والخوادم المحلية <span dir="ltr">Ollama / LM Studio</span>).
+إضافة <span dir="ltr">**`mpv-live-subtrans`**</span> هي أداة مستقلة ومتكاملة لمشغّل <span dir="ltr">`mpv`</span> تترجم مسارات الترجمة (المدمجة داخل الفيديو أو الخارجية أو عبر روابط الشبكة) **أثناء المشاهدة في الوقت الفعلي (<span dir="ltr">Live Streaming</span>)** باستخدام نماذج **<span dir="ltr">Google Gemini</span>** افتراضياً، أو أي مزوّد متوافق مع واجهة <span dir="ltr">OpenAI</span> (مثل <span dir="ltr">OpenAI</span> و <span dir="ltr">OpenRouter</span> و <span dir="ltr">Groq</span> و <span dir="ltr">DeepSeek</span> والخوادم المحلية <span dir="ltr">Ollama / LM Studio</span>).
 
 تبدأ الأسطر المترجمة بالظهور على الشاشة خلال ثوانٍ من الضغط على <span dir="ltr">**`Ctrl+t`**</span> **من اللحظة التي تشاهدها مباشرة** حتى لو قفزت إلى منتصف الفيلم، وتُحفظ تلقائياً بجانب ملف الفيديو بصيغة <span dir="ltr">`.ar.srt`</span> (أو <span dir="ltr">`.ar.ass`</span> تلقائياً لملفات الأنمي) مضبوطة بالكامل لاتجاه القراءة من اليمين إلى اليسار (<span dir="ltr">RTL</span>).
 
@@ -63,7 +63,7 @@
 
 ### الطريقة السريعة (الموصى بها — سطر واحد)
 
-- **Windows (مثبّت ومحدّث بواجهة رسومية عصرية — يدعم العربية والإنجليزية):** افتح PowerShell والصق الأمر التالي:
+- **لنظام <span dir="ltr">Windows</span> (مثبّت ومحدّث بواجهة رسومية عصرية — يدعم العربية والإنجليزية):** افتح <span dir="ltr">`PowerShell`</span> والصق الأمر التالي:
 
 <div dir="ltr">
 
@@ -73,9 +73,9 @@ irm https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.p
 
 </div>
 
-> يكتشف المثبّت مجلد `mpv` تلقائياً (العادي أو المحمول <span dir="ltr">`portable_config`</span>)، يفحص `Python` و`FFmpeg` (مع زر تثبيت مباشر عبر `winget`)، يحفظ مفتاحك وإعداداتك عند التحديث دون مساس بها، ويضيف زر الترجمة لشريط `uosc` بضغطة واحدة.
+> يكتشف المثبّت مجلد <span dir="ltr">`mpv`</span> تلقائياً (العادي أو المحمول <span dir="ltr">`portable_config`</span>)، ويفحص <span dir="ltr">`Python`</span> و<span dir="ltr">`FFmpeg`</span> (مع زر تثبيت مباشر عبر <span dir="ltr">`winget`</span>)، ويحفظ مفتاحك وإعداداتك عند التحديث دون مساس بها، ويضيف زر الترجمة لشريط <span dir="ltr">`uosc`</span> بضغطة واحدة.
 
-- **Linux / macOS:** افتح الطرفية والصق:
+- **لأنظمة <span dir="ltr">Linux / macOS</span>:** افتح الطرفية والصق الأمر التالي:
 
 <div dir="ltr">
 
@@ -92,9 +92,9 @@ curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/in
 
 | النظام | مسار مجلد إعدادات `mpv` |
 |---|---|
-| **Windows (تثبيت عادي)** | <span dir="ltr">`%APPDATA%\mpv\`</span> |
-| **Windows (نسخة محمولة Portable)** | <span dir="ltr">`<مجلد mpv>\portable_config\`</span> *(أو <span dir="ltr">`<مجلد mpv>\`</span> مباشرة)* |
-| **Linux / macOS** | <span dir="ltr">`~/.config/mpv/`</span> |
+| **نظام <span dir="ltr">Windows</span> (تثبيت عادي)** | <span dir="ltr">`%APPDATA%\mpv\`</span> |
+| **نظام <span dir="ltr">Windows</span> (نسخة محمولة <span dir="ltr">Portable</span>)** | <span dir="ltr">`<مجلد mpv>\portable_config\`</span> *(أو <span dir="ltr">`<مجلد mpv>\`</span> مباشرة)* |
+| **أنظمة <span dir="ltr">Linux / macOS</span>** | <span dir="ltr">`~/.config/mpv/`</span> |
 
 ليصبح هيكل الملفات داخل مجلد إعدادات `mpv` هكذا:
 
