@@ -674,8 +674,9 @@ class V104FeatureTests(unittest.TestCase):
                 RuntimeError(f"provider failed with token {secret}")
             )
             try:
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(SystemExit) as cm:
                     subtrans.main()
+                self.assertEqual(cm.exception.code, 1)
             finally:
                 subtrans.parse_cli_config = orig_parse
                 subtrans.run_pipeline = orig_run
@@ -1308,6 +1309,121 @@ class V201PolishAndEdgeTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class V202AuditFixesTests(unittest.TestCase):
+    def test_cli_stderr_redacts_secret_on_fatal_error_1(self) -> None:
+        secret = "AIzaSyCliStderrSecret99887766"
+
+        class EchoKeyErrorHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                msg = json.dumps({"error": {"message": f"Please pass a valid API key: {secret}"}})
+                self.wfile.write(msg.encode("utf-8"))
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoKeyErrorHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src = td_p / "ep.srt"
+                src.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n", encoding="utf-8")
+                kf = td_p / "key.txt"
+                kf.write_text(secret, encoding="utf-8")
+                ipc = td_p / ".ep.progress"
+
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_DIR / "subtrans.py"),
+                        "--base-url", f"http://127.0.0.1:{port}/v1",
+                        "--model", "m1",
+                        "--fallback-models", "m1,m2,m3",
+                        "--api-key-file", str(kf),
+                        "--subtitle-url", str(src),
+                        "--output-path", str(td_p / "ep.ar.srt"),
+                        "--ipc-path", str(ipc),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                )
+                self.assertEqual(res.returncode, 1)
+                self.assertNotIn(secret, res.stderr, "Raw API key must NEVER appear in CLI stderr!")
+                self.assertNotIn(secret, res.stdout)
+                ipc_data = json.loads(ipc.read_text(encoding="utf-8"))
+                self.assertIn("مفتاح API غير صالح", ipc_data["panic"])
+                self.assertNotIn(secret, ipc_data["panic"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_sami_with_html_comments_not_misclassified_as_srt_3(self) -> None:
+        sami_body = (
+            b"<SAMI><HEAD><STYLE TYPE='text/css'><!-- P { font-size:12pt; } --></STYLE></HEAD>"
+            b"<BODY><SYNC Start=1000><P>Hello</P></SYNC></BODY></SAMI>"
+        )
+
+        class SamiCommentHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(sami_body)
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SamiCommentHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                list(subtrans.read_external_subtitle(f"http://127.0.0.1:{port}/ep.smi", ffmpeg_bin=None))
+            self.assertIn("ffmpeg", str(ctx.exception))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_ass_render_converts_bold_underline_strike_and_local_srt_with_ass_content_6_7(self) -> None:
+        ass_src = (
+            "[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello\n"
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        out = doc.render(
+            {1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["<b>مرحباً</b> <u>يا</u> <s>صديقي</s> <span>الآن</span>"])},
+            apply_rtl=True,
+            strip_sdh=True,
+            polish_arabic=False,
+        )
+        self.assertIn(r"{\b1}مرحباً{\b0}", out)
+        self.assertIn(r"{\u1}يا{\u0}", out)
+        self.assertIn(r"{\s1}صديقي{\s0}", out)
+        self.assertNotIn("<span>", out)
+
+        # #7: Local `.srt` file actually containing ASS content
+        with tempfile.TemporaryDirectory() as td:
+            fake_srt = Path(td) / "disguised.srt"
+            fake_srt.write_text(ass_src, encoding="utf-8")
+            cues = list(subtrans.read_external_subtitle(str(fake_srt), ffmpeg_bin=None))
+            self.assertEqual(len(cues), 1)
+            self.assertEqual(cues[0].text_lines, ["Hello"])
+
+    def test_stale_arabic_srt_rejected_for_non_arabic_target_2(self) -> None:
+        src = subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:03,000", ["Hello world"])
+        old_ar = subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:03,000", ["مرحباً بالعالم"])
+        fr = subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:03,000", ["Bonjour le monde"])
+        self.assertFalse(subtrans.is_cue_translated_vs_source(src, old_ar, target_is_arabic=False))
+        self.assertTrue(subtrans.is_cue_translated_vs_source(src, fr, target_is_arabic=False))
 
 
 if __name__ == "__main__":

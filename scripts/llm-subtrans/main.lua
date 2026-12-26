@@ -1,5 +1,5 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
--- Version: 2.0.1
+-- Version: 2.0.2
 -- License: MIT
 --
 -- Key v2.0 features:
@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.0.1"
+local VERSION = "2.0.2"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 

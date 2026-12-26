@@ -50,7 +50,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -613,7 +613,12 @@ class OpenAICompatClient:
                     raise RuntimeError(f"منطقتك الجغرافية غير مدعومة لدى المزوّد ({model}): {clean_msg}") from e
                 raise RuntimeError(f"مفتاح API غير صالح أو غير مصرّح ({e.code}): {clean_msg}") from e
 
-            if e.code == 400 and ("api key not valid" in low_body or "api_key_invalid" in low_body):
+            if e.code == 400 and (
+                "api key not valid" in low_body
+                or "api_key_invalid" in low_body
+                or "valid api key" in low_body
+                or "invalid api key" in low_body
+            ):
                 raise RuntimeError(f"مفتاح API غير صالح: {clean_msg}") from e
 
             if e.code in (400, 404, 422):
@@ -1405,6 +1410,13 @@ class AssDocument:
                     continue
                 cleaned = re.sub(r"<i>", r"{\\i1}", cleaned, flags=re.IGNORECASE)
                 cleaned = re.sub(r"</i>", r"{\\i0}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"<b>", r"{\\b1}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"</b>", r"{\\b0}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"<u>", r"{\\u1}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"</u>", r"{\\u0}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"<s>", r"{\\s1}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"</s>", r"{\\s0}", cleaned, flags=re.IGNORECASE)
+                cleaned = HTML_TAG_RE.sub("", cleaned)
                 if apply_rtl and RTL_CHAR_RE.search(cleaned):
                     cleaned = RLM + cleaned
                 rendered_lines.append(cleaned)
@@ -1941,13 +1953,11 @@ def read_external_subtitle(
         if looks_like_ass_text(text, url_ext):
             yield from parse_ass_ssa_fallback(text)
             return
-        if "-->" in text:
-            yield from read_srt_vtt_stream(StringIO(text))
-            return
         head_low = text[:512].lstrip("\ufeff").lstrip().lower()
         is_ff_remote = (
             url_ext in FFMPEG_ONLY_SUB_EXTS
-            or head_low.startswith(("<sami", "<tt", "<?xml", "{"))
+            or head_low.startswith(("<sami", "<tt", "<?xml"))
+            or (head_low.startswith("{") and "-->" not in text)
         )
         if is_ff_remote:
             if not ffmpeg_bin:
@@ -1991,11 +2001,17 @@ def read_external_subtitle(
                         tmp_path.unlink(missing_ok=True)
                     except OSError:
                         pass
+        if re.search(r"\d{1,2}:\d{2}[.,]\d+\s*-->\s*\d{1,2}:\d{2}", text):
+            yield from read_srt_vtt_stream(StringIO(text))
+            return
         raise RuntimeError("محتوى الرابط لا يبدو بصيغة ترجمة مدعومة (SRT/VTT/ASS).")
 
     ext = Path(path).suffix.lower()
     if ext in (".srt", ".vtt"):
         text = decode_subtitle_bytes(Path(path).read_bytes())
+        if looks_like_ass_text(text, ext):
+            yield from parse_ass_ssa_fallback(text)
+            return
         yield from read_srt_vtt_stream(StringIO(text))
         return
 
@@ -2377,7 +2393,10 @@ def stream_ndjson_with_patience(
             if wait_needed > 0.08:
                 sleep_with_live_countdown(min(wait_needed, 65.0), reporter, earliest_model)
             cooldowns.pop(earliest_model, None)
-            candidates = [earliest_model] + [m for m in non_exhausted if m != earliest_model]
+            now_after_wait = time.monotonic()
+            candidates = [earliest_model] + [
+                m for m in non_exhausted if m != earliest_model and cooldowns.get(m, 0.0) <= now_after_wait
+            ]
         else:
             candidates = [model_chain[-1]]
     last_err: Optional[Exception] = None
@@ -3089,6 +3108,9 @@ def is_cue_translated_vs_source(
         return True
     if target_is_arabic:
         return bool(ARABIC_CHAR_RE.search(tr_joined))
+    # Reject stale Arabic output when target language is non-Arabic (and source wasn't Arabic)
+    if ARABIC_CHAR_RE.search(tr_joined) and not ARABIC_CHAR_RE.search(" ".join(src_cue.text_lines)):
+        return False
     return bool(tr_cue.normalized_plain_text()) and (
         tr_cue.normalized_plain_text() != src_cue.normalized_plain_text()
     )
@@ -3691,7 +3713,7 @@ def main() -> None:
         safe_err = redact_secrets(str(err), explicit_secret)
         logging.exception("Fatal translation error: %s", safe_err)
         write_ipc_atomic(ipc_path, {"panic": safe_err})
-        raise
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,18 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.2] - 2026-12-26
+
+### Security
+- **Zero raw-secret leakage in standalone CLI `stderr`:** Replaced the final uncaught `raise` in `main()` with `sys.exit(1)` after writing the redacted log traceback and redacted IPC `panic`, preventing Python's default excepthook from printing raw provider errors containing API keys to `stderr`.
+
+### Fixed
+- **Fast failure on Google `"Please pass a valid API key"` (`HTTP 400`):** Added `"valid api key"` and `"invalid api key"` matching so invalid Gemini API keys fail immediately (~1s) with `"مفتاح API غير صالح"` instead of rotating through the entire fallback chain.
+- **SAMI (`.smi`) files with HTML comments (`<!-- ... -->`):** Checked `ffmpeg`-only subtitle formats (`<sami`, `<tt`, `.smi`, `.ttml`, `.sub`) before timestamp matching and tightened SRT/VTT detection to actual timestamp arrows (`HH:MM... --> HH:MM...`), preventing HTML comments from hijacking SAMI files into the SRT parser.
+- **ASS HTML formatting & local `.srt/.vtt` content detection:** Converted `<b>`, `<u>`, and `<s>` tags to native ASS overrides (`{\b1}`, `{\u1}`, `{\s1}`) and stripped stray HTML tags in `AssDocument.render()`, and checked `looks_like_ass_text()` for local `.srt/.vtt` files too.
+- **Cross-script `.srt` resume guard:** Rejected stale Arabic output cues when resuming with a non-Arabic target language (`dest_lang`), and refined all-cooldown recovery so only expired cooldown models re-enter the candidate list.
+- Expanded automated tests to **40 Python/mpv tests + 8 Lua behavioral suites**.
+
 ## [v2.0.1] - 2026-12-25
 
 ### Fixed
