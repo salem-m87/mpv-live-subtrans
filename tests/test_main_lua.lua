@@ -201,7 +201,7 @@ local function run_test(name, fn)
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.0.3", "VERSION")
+    assert_eq(mod.VERSION, "2.0.4", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -371,6 +371,37 @@ run_test("test_uosc_disk_fallback_load_order", function()
     assert_true(mod.detect_uosc_on_disk(), "must detect scripts/uosc.lua file")
     mock_state.files[fake_uosc_lua] = nil
     mock_mp.command_native = orig_cmd
+end)
+
+run_test("test_uosc_menu_arabic_bidi_wrapping", function()
+    local rle = "\226\128\171"
+    local lre = "\226\128\170"
+    local pdf = "\226\128\172"
+    mock_state.native_props["track-list"] = {
+        { id = 1, type = "sub", lang = "eng", codec = "ass", external = false },
+    }
+    mock_state.native_props["current-tracks/sub"] = mock_state.native_props["track-list"][1]
+
+    local menu = mod.build_uosc_menu()
+    assert_true(menu.title:sub(1, #rle) == rle, "menu title must start with RLE for libass RTL")
+    assert_true(menu.title:sub(-#pdf) == pdf, "menu title must end with PDF")
+    assert_true(menu.title:find(lre .. "mpv-live-subtrans v2.0.4" .. pdf, 1, true) ~= nil, "Latin version must be isolated with LRE..PDF")
+    assert_true(menu.footnote:sub(1, #rle) == rle, "footnote must start with RLE")
+
+    local found_dual = false
+    local found_sdh = false
+    for _, item in ipairs(menu.items) do
+        if item.value and item.value[1] == "action" and item.value[2] == "dual" then
+            found_dual = true
+            assert_true(item.title:sub(1, #rle) == rle and item.title:sub(-#pdf) == pdf, "dual title RLE..PDF")
+            assert_true(item.hint:find(lre .. "Alt+t" .. pdf, 1, true) ~= nil, "Alt+t isolated in hint")
+        elseif item.value and item.value[1] == "action" and item.value[2] == "toggle_sdh" then
+            found_sdh = true
+            assert_true(item.title:find(lre .. "SDH" .. pdf, 1, true) ~= nil, "SDH isolated before closing paren")
+            assert_true(item.hint:sub(1, #rle) == rle and item.hint:sub(-#pdf) == pdf, "SDH hint RLE..PDF")
+        end
+    end
+    assert_true(found_dual and found_sdh, "menu must include dual and SDH items")
 end)
 
 if tests_failed > 0 then

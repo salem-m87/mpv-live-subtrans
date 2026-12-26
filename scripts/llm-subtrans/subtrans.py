@@ -50,7 +50,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -90,8 +90,8 @@ tone notes, or bracketed annotations{sdh_examples}.
 4. NATURAL & CONCISE DIALOGUE: Produce fluent, idiomatic, concise screen dialogue (aim for ≤ 42 chars per line) \
 matching the scene's emotional register. Avoid literal calques and stiff/archaic phrasing. \
 Transliterate personal names and recurring terms consistently in the target script (never translate personal names).{arabic_style_note}
-5. INLINE FORMATTING: Preserve `<i>...</i>` tags when present, use `- ` dashes ONLY when two speakers \
-talk within the same cue, and encode internal line breaks in `"t"` as `\\n` (at most 2 lines per cue).
+5. INLINE FORMATTING: Preserve `<i>...</i>` tags and any opaque placeholder tokens (such as `⟦M0⟧`) verbatim when present, \
+use `- ` dashes ONLY when two speakers talk within the same cue, and encode internal line breaks in `"t"` as `\\n` (at most 2 lines per cue).
 6. Everything above `<<<DIALOGUE_NDJSON>>>` is reference context ONLY — NEVER output context lines.{glossary_rule_note}
 {extra_prompt_block}\
 """
@@ -165,21 +165,45 @@ ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uF
 ARABIC_END_CHAR_CLASS = r"\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF"
 POS_TAG_RE = re.compile(r"\{\\an[1-9]\}")
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
-ASS_LEADING_TAGS_RE = re.compile(r"^(\s*(?:\{\\[^}]*\}\s*)+)")
+ASS_ALL_BRACE_RE = re.compile(r"\{[^}]*\}")
+ASS_LEADING_TAGS_RE = re.compile(r"^(\s*(?:\{[^}]*\}\s*)+)")
 ASS_POS_OR_MOVE_RE = re.compile(r"\\(?:pos|move|org)\s*\(", re.IGNORECASE)
-ASS_DRAWING_TAG_RE = re.compile(r"\{[^}]*\\p[1-9]\d*[^}]*\}", re.IGNORECASE)
+ASS_DRAWING_TAG_RE = re.compile(r"\{[^}]*\\p[1-9]\d*(?![a-zA-Z])[^}]*\}", re.IGNORECASE)
+ASS_P_SCALE_TOKEN_RE = re.compile(r"^\\p(\d+)$", re.IGNORECASE)
+ASS_EFFECT_SKIP_RE = re.compile(r"\b(?:fx|karaoke|kara|template|code|effector)\b", re.IGNORECASE)
+ASS_KARAOKE_TAG_RE = re.compile(r"^\\(?:k[fo]?|kt)\d+", re.IGNORECASE)
+ASS_KARAOKE_STYLE_RE = re.compile(
+    r"(?:^|[\s_\-\.])(?:op|ed|opr|ope|opl|edr|ede|edl|romaji|kanji|kara|karaoke|furigana|lyrics?|song|opening|ending)(?:$|[\s_\-\.\d])",
+    re.IGNORECASE,
+)
+ASS_DIALOGUE_STYLE_RE = re.compile(r"(?:^|[\s_\-\.])(?:default|main|dialog(?:ue)?|speech|sub(?:title)?)(?:$|[\s_\-\.\d])", re.IGNORECASE)
+ASS_ALPHA_FF_RE = re.compile(r"^\\alpha&H0*FF&?$", re.IGNORECASE)
+ASS_ALPHA_VISIBLE_RE = re.compile(r"^\\alpha&H0*[0-9A-E][0-9A-F]&?$", re.IGNORECASE)
+ASS_1A_FF_RE = re.compile(r"^\\1a&H0*FF&?$", re.IGNORECASE)
+ASS_1A_VISIBLE_RE = re.compile(r"^\\1a&H0*[0-9A-E][0-9A-F]&?$", re.IGNORECASE)
+ASS_3A_FF_RE = re.compile(r"^\\3a&H0*FF&?$", re.IGNORECASE)
+ASS_BORD_ZERO_RE = re.compile(r"^\\[xy]?bord0(?:\.0+)?$", re.IGNORECASE)
 ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
 )
 ASS_KEEP_OVERRIDE_TOKEN_RE = re.compile(
-    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
+    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|t\(|i?clip\(|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
     r"fr[xyz]?[\d.-]+|fa[xy][\d.-]+|[xy]?bord[\d.]+|[xy]?shad[\d.-]+|be[\d.]+|blur[\d.]+|"
-    r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|i?clip\([^)]*\)|q[0-3]|b[01]|u[01]|s[01])",
+    r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|q[0-3]|fe\d+|r(?:[^\\]*)?|b[01]|i[01]|u[01]|s[01])",
     re.IGNORECASE,
 )
+CJK_CHAR_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]")
+ASS_MASK_DELIMITERS: Tuple[Tuple[str, str], ...] = (
+    ("⟦M", "⟧"),
+    ("⟪M", "⟫"),
+    ("⟨M", "⟩"),
+    ("⦇M", "⦈"),
+    ("§M", "§"),
+)
+ASS_MASK_ANY_RE = re.compile(r"(?:⟦M\d+⟧|⟪M\d+⟫|⟨M\d+⟩|⦇M\d+⦈|§M\d+§)")
 FONT_TAG_RE = re.compile(r"</?font[^>]*>", re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
-TAG_SPLIT_RE = re.compile(r"(</?[a-zA-Z][^>]*>|\{\\[^}]*\})")
+TAG_SPLIT_RE = re.compile(r"(</?[a-zA-Z][^>]*>|\{[^}]*\}|⟦M\d+⟧|⟪M\d+⟫|⟨M\d+⟩|⦇M\d+⦈|§M\d+§)")
 CODE_FENCE_RE = re.compile(r"^\s*```.*$")
 
 SDH_SQUARE_RE = re.compile(r"\[[^\]]*\]", re.DOTALL)
@@ -1020,7 +1044,7 @@ def clean_cue_pure_dialogue(cue: DialogueCue) -> Optional[DialogueCue]:
         if m:
             found_pos = m.group(0)
 
-    txt = html.unescape(ASS_TAG_RE.sub("", FONT_TAG_RE.sub("", raw_joined)))
+    txt = html.unescape(ASS_ALL_BRACE_RE.sub("", FONT_TAG_RE.sub("", raw_joined)))
     txt = SDH_PAREN_RE.sub("", SDH_SQUARE_RE.sub("", txt))
 
     surviving_lines: List[str] = []
@@ -1109,19 +1133,287 @@ def filter_pure_dialogue_stream(
 # Native ASS/SSA Document Model (Preserves Styles, Layers, Vector Signs & \pos)
 # ---------------------------------------------------------------------------
 
-def sanitize_ass_leading_overrides(raw_text: str) -> str:
-    """Extracts and keeps safe visual/layout ASS override tags (`\\pos`, `\\move`, `\\an`, colors, fades)."""
-    m = ASS_LEADING_TAGS_RE.match(raw_text)
-    if not m:
-        return ""
-    kept_tokens: List[str] = []
-    for block in ASS_TAG_RE.findall(m.group(1)):
+def split_ass_override_tokens(block_inner: str) -> List[str]:
+    """
+    Balanced-parenthesis tokenizer for the interior of an ASS `{...}` override block.
+    Keeps nested transforms like `\\t(0,300,\\alpha&H00&\\fscx120)` intact as one token.
+    """
+    tokens: List[str] = []
+    cur: List[str] = []
+    paren_depth = 0
+    in_token = False
+    for ch in block_inner:
+        if ch == "\\" and paren_depth == 0:
+            if in_token and cur:
+                tok = "".join(cur).strip()
+                if tok:
+                    tokens.append(tok)
+            cur = ["\\"]
+            in_token = True
+            continue
+        if in_token:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            cur.append(ch)
+    if in_token and cur:
+        tok = "".join(cur).strip()
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
+def iter_ass_segments(raw_text: str) -> List[Tuple[str, str, int]]:
+    """
+    Scans raw ASS event text sequentially (inspired by pysubs2/ass_tag_parser) into
+    `(kind, content, drawing_scale)` tuples:
+      - `kind == "tags"`: `{...}` override block containing at least one `\\` tag.
+      - `kind == "comment"`: `{...}` brace block with no `\\` tag (invisible ASS comment
+        such as `{=0}` or `{Kara Effector 3.6 legacy:...}`).
+      - `kind == "text"`: literal text segment outside braces under the active `drawing_scale`
+        (`0` = normal dialogue text; `>0` = vector drawing coordinates enabled by `\\p1..9`).
+    """
+    segments: List[Tuple[str, str, int]] = []
+    drawing_scale = 0
+    pos = 0
+    n = len(raw_text)
+    while pos < n:
+        open_idx = raw_text.find("{", pos)
+        if open_idx == -1:
+            tail = raw_text[pos:]
+            if tail:
+                segments.append(("text", tail, drawing_scale))
+            break
+        if open_idx > pos:
+            segments.append(("text", raw_text[pos:open_idx], drawing_scale))
+        close_idx = raw_text.find("}", open_idx + 1)
+        if close_idx == -1:
+            segments.append(("text", raw_text[open_idx:], drawing_scale))
+            break
+        block = raw_text[open_idx : close_idx + 1]
         inner = block[1:-1]
-        for tok in re.findall(r"\\[^\\]+", inner):
-            tok_clean = tok.strip()
-            if ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok_clean):
-                kept_tokens.append(tok_clean)
+        tokens = split_ass_override_tokens(inner)
+        if tokens:
+            for tok in tokens:
+                m_p = ASS_P_SCALE_TOKEN_RE.match(tok)
+                if m_p:
+                    drawing_scale = int(m_p.group(1))
+            segments.append(("tags", block, drawing_scale))
+        else:
+            segments.append(("comment", block, drawing_scale))
+        pos = close_idx + 1
+    return segments
+
+
+def is_ass_event_drawing_only(segments: List[Tuple[str, str, int]]) -> bool:
+    """True when every visible text segment is inside `\\p1..9` drawing mode or matches vector commands."""
+    normal_chunks: List[str] = []
+    saw_drawing = False
+    for kind, content, scale in segments:
+        if kind == "text":
+            if scale > 0:
+                if content.strip():
+                    saw_drawing = True
+            else:
+                normal_chunks.append(content)
+    joined = "".join(normal_chunks).replace(r"\N", " ").replace(r"\n", " ").replace(r"\h", " ").strip()
+    if not joined:
+        return saw_drawing
+    return bool(ASS_VECTOR_BODY_RE.match(joined))
+
+
+def is_ass_transparent_only(segments: List[Tuple[str, str, int]]) -> bool:
+    """
+    Detects lines rendered completely invisible via `\\alpha&HFF&` (without `\\t(...)` fade-in)
+    or invisible fill+outline (`\\1a&HFF&` with `\\3a&HFF&` or `\\bord0` and no `\\t(...)`).
+    """
+    has_transform = False
+    alpha_invisible = False
+    fill_invisible = False
+    outline_invisible = False
+    for kind, content, _ in segments:
+        if kind != "tags":
+            continue
+        for tok in split_ass_override_tokens(content[1:-1]):
+            low = tok.lower()
+            if low.startswith("\\t("):
+                has_transform = True
+            elif ASS_ALPHA_FF_RE.match(tok):
+                alpha_invisible = True
+            elif ASS_ALPHA_VISIBLE_RE.match(tok):
+                alpha_invisible = False
+            elif ASS_1A_FF_RE.match(tok):
+                fill_invisible = True
+            elif ASS_1A_VISIBLE_RE.match(tok):
+                fill_invisible = False
+            elif ASS_3A_FF_RE.match(tok) or ASS_BORD_ZERO_RE.match(tok):
+                outline_invisible = True
+    if has_transform:
+        return False
+    return alpha_invisible or (fill_invisible and outline_invisible)
+
+
+def is_ass_karaoke_tagged(segments: List[Tuple[str, str, int]]) -> bool:
+    """True when an event contains ASS karaoke timing tags (`\\k`, `\\kf`, `\\ko`, `\\K`, `\\kt`)."""
+    for kind, content, _ in segments:
+        if kind != "tags":
+            continue
+        for tok in split_ass_override_tokens(content[1:-1]):
+            if ASS_KARAOKE_TAG_RE.match(tok):
+                return True
+    return False
+
+
+def sanitize_ass_leading_overrides(raw_text: str) -> str:
+    """Extracts and keeps safe visual/layout ASS override tags (`\\pos`, `\\move`, `\\an`, `\\t(...)`, colors, fades)."""
+    segments = iter_ass_segments(raw_text)
+    kept_tokens: List[str] = []
+    for kind, content, scale in segments:
+        if kind == "comment":
+            continue
+        if kind == "tags":
+            for tok in split_ass_override_tokens(content[1:-1]):
+                if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
+                    continue
+                if re.match(r"^\\[ibus][01]$", tok, re.IGNORECASE):
+                    continue
+                if ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
+                    kept_tokens.append(tok)
+            continue
+        if kind == "text":
+            if scale > 0 or not content.strip():
+                continue
+            break
     return ("{" + "".join(kept_tokens) + "}") if kept_tokens else ""
+
+
+def _pick_collision_safe_mask_delims(plain_probe: str) -> Tuple[str, str]:
+    for open_d, close_d in ASS_MASK_DELIMITERS:
+        if open_d not in plain_probe and close_d not in plain_probe:
+            return open_d, close_d
+    return "⟦ASSM", "⟧"
+
+
+def extract_ass_translatable_body(
+    raw_text: str,
+) -> Tuple[str, List[str], Dict[str, str], str]:
+    """
+    Splits an ASS event's raw Text column into:
+      1. `leading_tags`: isolated layout/transform override tags before the first visible text.
+      2. `text_lines`: clean lines for the LLM (comments stripped, `\\i1/\\b1/\\u1/\\s1` mapped to
+         HTML, genuine mid-line overrides protected by collision-guarded placeholders).
+      3. `mid_tags`: `{placeholder: original_ass_override_block}` map for lossless restoration.
+      4. `pos_tag`: `{\\anN}` tag if present.
+    """
+    segments = iter_ass_segments(raw_text)
+    leading_tokens: List[str] = []
+    body_start_idx = len(segments)
+    for idx, (kind, content, scale) in enumerate(segments):
+        if kind == "comment":
+            continue
+        if kind == "tags":
+            tokens = split_ass_override_tokens(content[1:-1])
+            inline_leading: List[str] = []
+            for tok in tokens:
+                if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
+                    continue
+                low_t = tok.lower()
+                if low_t in ("\\i1", "\\i0"):
+                    inline_leading.append(tok)
+                elif re.match(r"^\\[bus][01]$", low_t):
+                    # Keep whole-line leading `\b1`/`\u1`/`\s1` in leading_tags unless closed mid-line
+                    has_closing = any(
+                        (k2 == "tags" and f"\\{low_t[1]}0" in c2.lower())
+                        for k2, c2, _ in segments[idx + 1 :]
+                    )
+                    if has_closing:
+                        inline_leading.append(tok)
+                    else:
+                        leading_tokens.append(tok)
+                elif ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
+                    leading_tokens.append(tok)
+            if inline_leading:
+                body_start_idx = idx
+                break
+            continue
+        if kind == "text":
+            if scale > 0:
+                continue
+            if not content.strip():
+                continue
+            body_start_idx = idx
+            break
+
+    leading_tags = ("{" + "".join(leading_tokens) + "}") if leading_tokens else ""
+    pos_m = POS_TAG_RE.search(raw_text)
+    pos_tag = pos_m.group(0) if pos_m else ""
+
+    plain_probe = "".join(c for k, c, sc in segments[body_start_idx:] if k == "text" and sc == 0)
+    open_d, close_d = _pick_collision_safe_mask_delims(plain_probe)
+
+    mid_tags: Dict[str, str] = {}
+    out_parts: List[str] = []
+    mask_idx = 0
+
+    for rel_i, (kind, content, scale) in enumerate(segments[body_start_idx:]):
+        if kind == "comment":
+            continue
+        if kind == "text":
+            if scale > 0:
+                continue
+            out_parts.append(content)
+            continue
+        tokens = split_ass_override_tokens(content[1:-1])
+        other_tokens: List[str] = []
+        html_pieces: List[str] = []
+        for tok in tokens:
+            if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
+                continue
+            low = tok.lower()
+            if low == "\\i1":
+                html_pieces.append("<i>")
+            elif low == "\\i0":
+                html_pieces.append("</i>")
+            elif low == "\\b1":
+                html_pieces.append("<b>")
+            elif low == "\\b0":
+                html_pieces.append("</b>")
+            elif low == "\\u1":
+                html_pieces.append("<u>")
+            elif low == "\\u0":
+                html_pieces.append("</u>")
+            elif low == "\\s1":
+                html_pieces.append("<s>")
+            elif low == "\\s0":
+                html_pieces.append("</s>")
+            elif rel_i > 0 and ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
+                other_tokens.append(tok)
+        if other_tokens:
+            placeholder = f"{open_d}{mask_idx}{close_d}"
+            mask_idx += 1
+            mid_tags[placeholder] = "{" + "".join(other_tokens) + "}"
+            out_parts.append(placeholder)
+        if html_pieces:
+            out_parts.append("".join(html_pieces))
+
+    body_str = "".join(out_parts)
+    # Per-letter gradient guard (e.g. `H{\c&H...&}o{\c&H...&}m...`): if >4 mid-tags or
+    # mid-tags split inside words (alpha + placeholder + alpha), simplify to clean text
+    # while keeping leading_tags intact so the LLM receives readable words.
+    if mid_tags:
+        mid_word_splits = len(re.findall(
+            rf"[^\W\d_]{re.escape(open_d)}\d+{re.escape(close_d)}[^\W\d_]",
+            body_str,
+        ))
+        if len(mid_tags) > 4 or mid_word_splits >= 2:
+            for ph in list(mid_tags.keys()):
+                body_str = body_str.replace(ph, "")
+            mid_tags = {}
+
+    body_str = body_str.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
+    text_lines = [ln.strip() for ln in body_str.splitlines() if ln.strip()]
+    return leading_tags, text_lines, mid_tags, pos_tag
 
 
 def _upgrade_ass_style_line(
@@ -1163,6 +1455,7 @@ class AssEventSlot:
     leading_tags: str
     raw_line: str
     cue_seq: Optional[int] = None
+    mid_tags: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1185,7 +1478,7 @@ class AssDocument:
         style_cols: List[str] = []
         format_cols: List[str] = []
         events_format_line = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
-        raw_events: List[Tuple[int, int, List[str], str, str]] = []
+        raw_events: List[Tuple[int, int, int, bool, str, str, List[str], str, str, str]] = []
 
         def _parse_ass_ts(ts: str) -> Optional[Tuple[int, str]]:
             m = re.match(r"^(\d+):(\d{2}):(\d{2})[.](\d{1,3})$", ts.strip())
@@ -1198,26 +1491,27 @@ class AssDocument:
 
         order_counter = 0
         for raw in text.splitlines():
-            stripped = raw.strip().lstrip("\ufeff")
+            clean_raw = raw.lstrip("\ufeff")
+            stripped = clean_raw.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
                 section = stripped.lower()
                 if section != "[events]":
-                    header_lines.append(raw.lstrip("\ufeff"))
+                    header_lines.append(clean_raw)
                 continue
 
             if section != "[events]":
                 if section in ("[v4+ styles]", "[v4 styles]"):
                     if stripped.lower().startswith("format:"):
                         style_cols = [c.strip().lower() for c in stripped[7:].split(",")]
-                        header_lines.append(raw)
+                        header_lines.append(clean_raw)
                     elif stripped.lower().startswith("style:"):
                         header_lines.append(
                             _upgrade_ass_style_line(stripped, style_cols, target_is_arabic, arabic_font)
                         )
                     else:
-                        header_lines.append(raw)
+                        header_lines.append(clean_raw)
                 else:
-                    header_lines.append(raw.lstrip("\ufeff"))
+                    header_lines.append(clean_raw)
                 continue
 
             low = stripped.lower()
@@ -1225,6 +1519,19 @@ class AssDocument:
                 events_format_line = stripped
                 format_cols = [c.strip().lower() for c in stripped[7:].split(",")]
                 continue
+
+            if low.startswith("comment:"):
+                order_counter += 1
+                payload = stripped[8:].lstrip()
+                max_splits = max(len(format_cols) - 1, 9) if format_cols else 9
+                parts = payload.split(",", max_splits)
+                col_map = {name: i for i, name in enumerate(format_cols)} if format_cols else {"start": 1, "end": 2}
+                s_idx = col_map.get("start", 1)
+                s_parsed = _parse_ass_ts(parts[s_idx]) if s_idx < len(parts) else None
+                c_start = s_parsed[0] if s_parsed else 0
+                raw_events.append((c_start, c_start, order_counter, True, "", "", [], "", "", clean_raw))
+                continue
+
             if not low.startswith("dialogue:"):
                 continue
 
@@ -1235,10 +1542,12 @@ class AssDocument:
             col_map = (
                 {name: i for i, name in enumerate(format_cols)}
                 if format_cols
-                else {"start": 1, "end": 2, "text": 9}
+                else {"start": 1, "end": 2, "style": 3, "effect": 8, "text": 9}
             )
             s_idx = col_map.get("start", 1)
             e_idx = col_map.get("end", 2)
+            st_idx = col_map.get("style", 3)
+            eff_idx = col_map.get("effect", 8)
             t_idx = col_map.get("text", max_splits)
             if max(s_idx, e_idx, t_idx) >= len(parts):
                 continue
@@ -1248,22 +1557,110 @@ class AssDocument:
             if not s_parsed or not e_parsed:
                 continue
 
+            style_val = parts[st_idx].strip() if st_idx < len(parts) else ""
+            effect_val = parts[eff_idx].strip() if eff_idx < len(parts) else ""
             raw_events.append((
                 s_parsed[0],
+                e_parsed[0],
                 order_counter,
+                False,
+                style_val,
+                effect_val,
                 parts[:t_idx],
                 f"{s_parsed[1]} --> {e_parsed[1]}",
                 parts[t_idx],
+                f"Dialogue: {','.join(parts[:t_idx])},{parts[t_idx]}",
             ))
 
-        raw_events.sort(key=lambda item: (item[0], item[1]))
+        raw_events.sort(key=lambda item: (item[0], item[2]))
+
+        parsed_candidates: List[Optional[Tuple[str, List[str], Dict[str, str], str, str]]] = []
+        style_char_lens: Dict[str, List[int]] = {}
+        style_has_cjk: Dict[str, int] = {}
+        passthrough_count = 0
+
+        for start_ms, end_ms, ord_i, is_comment, style_val, effect_val, prefix_cols, srt_tl, raw_txt, full_raw_line in raw_events:
+            if is_comment:
+                parsed_candidates.append(None)
+                continue
+
+            # Layer 1: Effect column (`fx`, `Effector [fx]`, `karaoke`, `template`, `code`)
+            if effect_val and ASS_EFFECT_SKIP_RE.search(effect_val):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            segments = iter_ass_segments(raw_txt)
+
+            # Layer 2: Stateful `\p1..\p0` vector drawings & raw vector bodies
+            if is_ass_event_drawing_only(segments):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            # Layer 3: Completely transparent/invisible text (`\alpha&HFF&` without `\t(...)`)
+            if is_ass_transparent_only(segments):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            # Layer 4: Inline karaoke tags (`\k`, `\kf`, `\ko`, `\K`, `\kt`) or OP/ED/Karaoke style
+            if is_ass_karaoke_tagged(segments) or (style_val and ASS_KARAOKE_STYLE_RE.search(style_val)):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            leading_tags, text_lines, mid_tags, pos_tag = extract_ass_translatable_body(raw_txt)
+            if not text_lines or is_ass_vector_drawing(text_lines):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            temp_cue = DialogueCue(seq=1, time_line=srt_tl, text_lines=text_lines, pos_tag=pos_tag)
+            if strip_sdh:
+                cleaned = clean_cue_pure_dialogue(temp_cue)
+                if cleaned is None:
+                    parsed_candidates.append(("", [], {}, "", "__drop__"))
+                    continue
+                final_lines = cleaned.text_lines
+                final_pos = cleaned.pos_tag
+            else:
+                final_lines = text_lines
+                final_pos = pos_tag
+
+            style_low = style_val.lower()
+            visible_plain = ASS_MASK_ANY_RE.sub("", HTML_TAG_RE.sub("", " ".join(final_lines)))
+            visible_alnum = re.sub(r"[\W_]+", "", visible_plain)
+            style_char_lens.setdefault(style_low, []).append(len(visible_alnum))
+            if CJK_CHAR_RE.search(visible_plain):
+                style_has_cjk[style_low] = style_has_cjk.get(style_low, 0) + 1
+
+            parsed_candidates.append((leading_tags, final_lines, mid_tags, final_pos, style_low))
+
+        # Layer 5: Statistical per-letter / syllable karaoke detector for arbitrarily named styles
+        fragmented_styles: Set[str] = set()
+        for st_low, lengths in style_char_lens.items():
+            if len(lengths) < 15:
+                continue
+            if st_low == "" or ASS_DIALOGUE_STYLE_RE.search(st_low):
+                continue
+            cjk_ratio = style_has_cjk.get(st_low, 0) / float(len(lengths))
+            if cjk_ratio >= 0.3:
+                continue
+            short_ratio = sum(1 for ln_len in lengths if ln_len <= 2) / float(len(lengths))
+            avg_len = sum(lengths) / float(len(lengths))
+            if short_ratio >= 0.70 or avg_len <= 2.2:
+                fragmented_styles.add(st_low)
+
         slots: List[AssEventSlot] = []
         cues: List[DialogueCue] = []
         next_seq = 0
+        deduped_frames = 0
+        recent_sign_cues: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[int, int]] = {}
 
-        for start_ms, ord_i, prefix_cols, srt_tl, raw_txt in raw_events:
-            full_raw_line = f"Dialogue: {','.join(prefix_cols)},{raw_txt}"
-            if ASS_DRAWING_TAG_RE.search(raw_txt):
+        for raw_ev, cand in zip(raw_events, parsed_candidates):
+            start_ms, end_ms, ord_i, is_comment, style_val, effect_val, prefix_cols, srt_tl, raw_txt, full_raw_line = raw_ev
+            if cand is None:
                 slots.append(
                     AssEventSlot(
                         start_ms=start_ms,
@@ -1277,30 +1674,64 @@ class AssDocument:
                 )
                 continue
 
-            leading_tags = sanitize_ass_leading_overrides(raw_txt)
-            pos_m = POS_TAG_RE.search(raw_txt)
-            pos_tag = pos_m.group(0) if pos_m else ""
-            conv = re.sub(r"\{\\i1\}", "<i>", raw_txt, flags=re.IGNORECASE)
-            conv = re.sub(r"\{\\i0\}", "</i>", conv, flags=re.IGNORECASE)
-            conv = conv.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
-            text_lines = [ln.strip() for ln in conv.splitlines() if ln.strip()]
-            if not text_lines or is_ass_vector_drawing(text_lines):
+            leading_tags, final_lines, mid_tags, final_pos, style_low = cand
+            if style_low == "__drop__":
                 continue
 
-            temp_cue = DialogueCue(seq=1, time_line=srt_tl, text_lines=text_lines, pos_tag=pos_tag)
-            if strip_sdh:
-                cleaned = clean_cue_pure_dialogue(temp_cue)
-                if cleaned is None:
-                    continue
-                final_lines = cleaned.text_lines
-                final_pos = cleaned.pos_tag
-            else:
-                final_lines = text_lines
-                final_pos = pos_tag
+            if style_low in fragmented_styles:
+                passthrough_count += 1
+                slots.append(
+                    AssEventSlot(
+                        start_ms=start_ms,
+                        order_idx=ord_i,
+                        is_dialogue=False,
+                        prefix_cols=prefix_cols,
+                        leading_tags="",
+                        raw_line=full_raw_line,
+                        cue_seq=None,
+                    )
+                )
+                continue
+
+            is_dialog_style = (style_low == "") or bool(ASS_DIALOGUE_STYLE_RE.search(style_low))
+            is_sign_candidate = (
+                bool(ASS_POS_OR_MOVE_RE.search(leading_tags))
+                or bool(re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE))
+                or (end_ms - start_ms <= 200)
+                or (not is_dialog_style)
+            )
+
+            reused_seq: Optional[int] = None
+            if is_sign_candidate:
+                dedup_key = (style_low, "\n".join(final_lines), tuple(sorted(mid_tags.keys())))
+                prev = recent_sign_cues.get(dedup_key)
+                if prev is not None and (start_ms - prev[1]) <= 15_000:
+                    reused_seq = prev[0]
+                    recent_sign_cues[dedup_key] = (reused_seq, max(prev[1], end_ms))
+                    deduped_frames += 1
+
+            if reused_seq is not None:
+                slots.append(
+                    AssEventSlot(
+                        start_ms=start_ms,
+                        order_idx=ord_i,
+                        is_dialogue=True,
+                        prefix_cols=prefix_cols,
+                        leading_tags=leading_tags,
+                        raw_line=full_raw_line,
+                        cue_seq=reused_seq,
+                        mid_tags=mid_tags,
+                    )
+                )
+                continue
 
             next_seq += 1
             cue = DialogueCue(seq=next_seq, time_line=srt_tl, text_lines=final_lines, pos_tag=final_pos)
             cues.append(cue)
+            if is_sign_candidate:
+                dedup_key = (style_low, "\n".join(final_lines), tuple(sorted(mid_tags.keys())))
+                recent_sign_cues[dedup_key] = (next_seq, end_ms)
+
             slots.append(
                 AssEventSlot(
                     start_ms=start_ms,
@@ -1310,8 +1741,18 @@ class AssDocument:
                     leading_tags=leading_tags,
                     raw_line=full_raw_line,
                     cue_seq=next_seq,
+                    mid_tags=mid_tags,
                 )
             )
+
+        logging.info(
+            "ASS parser: %d translatable cue(s) from %d event(s) (passthrough=%d, deduped_sign_frames=%d, fragmented_styles=%s).",
+            len(cues),
+            len(raw_events),
+            passthrough_count,
+            deduped_frames,
+            sorted(fragmented_styles) if fragmented_styles else "none",
+        )
 
         if not any(ln.strip().lower() == "[script info]" for ln in header_lines):
             font_name = arabic_font or "Arial"
@@ -1397,7 +1838,14 @@ class AssDocument:
                 continue
 
             tr_cue = completed_map[slot.cue_seq]
-            lines = strip_inline_sdh_artifacts(tr_cue.text_lines) if strip_sdh else list(tr_cue.text_lines)
+            raw_expanded: List[str] = []
+            for ln in tr_cue.text_lines:
+                for sub in re.split(r"\\N|\\n|\r?\n", ln):
+                    s = sub.strip()
+                    if s:
+                        raw_expanded.append(s)
+
+            lines = strip_inline_sdh_artifacts(raw_expanded) if strip_sdh else list(raw_expanded)
             lines = balance_unclosed_italic_tags(lines)
             has_explicit_pos = bool(ASS_POS_OR_MOVE_RE.search(slot.leading_tags))
             if polish_arabic:
@@ -1405,7 +1853,7 @@ class AssDocument:
 
             rendered_lines: List[str] = []
             for raw_ln in lines:
-                cleaned = ASS_TAG_RE.sub("", raw_ln).strip().lstrip("\u200f\u200e")
+                cleaned = ASS_ALL_BRACE_RE.sub("", raw_ln).strip().lstrip("\u200f\u200e")
                 if not cleaned:
                     continue
                 cleaned = re.sub(r"<i>", r"{\\i1}", cleaned, flags=re.IGNORECASE)
@@ -1417,6 +1865,15 @@ class AssDocument:
                 cleaned = re.sub(r"<s>", r"{\\s1}", cleaned, flags=re.IGNORECASE)
                 cleaned = re.sub(r"</s>", r"{\\s0}", cleaned, flags=re.IGNORECASE)
                 cleaned = HTML_TAG_RE.sub("", cleaned)
+
+                if slot.mid_tags:
+                    for placeholder, orig_tag in slot.mid_tags.items():
+                        if placeholder in cleaned:
+                            cleaned = cleaned.replace(placeholder, orig_tag, 1)
+                cleaned = ASS_MASK_ANY_RE.sub("", cleaned).strip().lstrip("\u200f\u200e")
+                if not cleaned:
+                    continue
+
                 if apply_rtl and RTL_CHAR_RE.search(cleaned):
                     cleaned = RLM + cleaned
                 rendered_lines.append(cleaned)
@@ -1631,66 +2088,15 @@ def read_srt_vtt_stream(stream: IO[str]) -> Iterator[DialogueCue]:
 
 
 def parse_ass_ssa_fallback(text: str) -> Iterator[DialogueCue]:
-    """Pure-Python ASS/SSA event parser when standalone ffmpeg is absent."""
-    in_events = False
-    format_cols: List[str] = []
-    cues: List[Tuple[int, str, List[str], str]] = []
-
-    def ass_ts_to_srt(ts: str) -> Optional[Tuple[int, str]]:
-        m = re.match(r"^(\d+):(\d{2}):(\d{2})[.](\d{1,3})$", ts.strip())
-        if not m:
-            return None
-        hh, mm, ss, frac = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
-        ms = int(frac.ljust(3, "0")[:3])
-        total_ms = ((hh * 3600) + (mm * 60) + ss) * 1000 + ms
-        return total_ms, f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
-
-    for raw in text.splitlines():
-        line = raw.strip().lstrip("\ufeff")
-        if not line or line.startswith(";"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            in_events = line.lower() == "[events]"
-            continue
-        if not in_events:
-            continue
-        low = line.lower()
-        if low.startswith("format:"):
-            format_cols = [c.strip().lower() for c in line[7:].split(",")]
-            continue
-        if not low.startswith("dialogue:"):
-            continue
-
-        payload = line[9:].lstrip()
-        max_splits = max(len(format_cols) - 1, 9) if format_cols else 9
-        parts = payload.split(",", max_splits)
-        col_map = {name: i for i, name in enumerate(format_cols)} if format_cols else {"start": 1, "end": 2, "text": 9}
-        s_idx, e_idx, t_idx = col_map.get("start", 1), col_map.get("end", 2), col_map.get("text", 9)
-        if max(s_idx, e_idx, t_idx) >= len(parts):
-            continue
-
-        start_parsed = ass_ts_to_srt(parts[s_idx])
-        end_parsed = ass_ts_to_srt(parts[e_idx])
-        if not start_parsed or not end_parsed:
-            continue
-
-        raw_txt = parts[t_idx]
-        if ASS_DRAWING_TAG_RE.search(raw_txt):
-            continue
-        pos_m = POS_TAG_RE.search(raw_txt)
-        pos_tag = pos_m.group(0) if pos_m else ""
-        raw_txt = re.sub(r"\{\\i1\}", "<i>", raw_txt, flags=re.IGNORECASE)
-        raw_txt = re.sub(r"\{\\i0\}", "</i>", raw_txt, flags=re.IGNORECASE)
-        # Strip non-\an ASS override tags in SRT fallback so raw `{\pos...\fad...\b1}` never leak
-        raw_txt = ASS_TAG_RE.sub(lambda m: m.group(0) if POS_TAG_RE.fullmatch(m.group(0)) else "", raw_txt)
-        raw_txt = raw_txt.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
-        text_lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
-        if text_lines and not is_ass_vector_drawing(text_lines):
-            cues.append((start_parsed[0], f"{start_parsed[1]} --> {end_parsed[1]}", text_lines, pos_tag))
-
-    cues.sort(key=lambda item: item[0])
-    for idx, (_, tl, tlines, ptag) in enumerate(cues, start=1):
-        yield DialogueCue(idx, tl, tlines, ptag)
+    """Pure-Python ASS/SSA event parser for SRT mode, reusing the 5-layer Blu-ray ASS filter."""
+    doc = AssDocument.from_ass_text(text, strip_sdh=False, target_is_arabic=False, arabic_font="")
+    for cue in doc.cues:
+        clean_lines = [ASS_MASK_ANY_RE.sub("", ln).strip() for ln in cue.text_lines]
+        clean_lines = [ln for ln in clean_lines if ln]
+        if clean_lines:
+            if cue.pos_tag and not clean_lines[0].startswith(cue.pos_tag):
+                clean_lines[0] = cue.pos_tag + clean_lines[0]
+            yield DialogueCue(cue.seq, cue.time_line, clean_lines, cue.pos_tag)
 
 
 def run_ffmpeg_text(cmd_args: List[str]) -> str:

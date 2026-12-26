@@ -1,5 +1,5 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
--- Version: 2.0.3
+-- Version: 2.0.4
 -- License: MIT
 --
 -- Key v2.0 features:
@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.0.3"
+local VERSION = "2.0.4"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -134,9 +134,24 @@ local ASS_COLOR_RED = "{\\c&H8899FF&}"
 local ASS_COLOR_GREEN = "{\\c&H99FF88&}"
 local ASS_COLOR_AMBER = "{\\c&H55CCFF&}"
 local RLM_UTF8 = "\226\128\143" -- U+200F Right-to-Left Mark (Lua 5.1/LuaJIT safe)
+local RLE_UTF8 = "\226\128\171" -- U+202B Right-to-Left Embedding (forces RTL base level in libass/uosc)
+local LRE_UTF8 = "\226\128\170" -- U+202A Left-to-Right Embedding (isolates Latin tokens like Ctrl+t / v2.0.4)
+local PDF_UTF8 = "\226\128\172" -- U+202C Pop Directional Formatting
+
+local function rtl_ui(text)
+    local s = tostring(text or "")
+    if s == "" then return "" end
+    return RLE_UTF8 .. RLM_UTF8 .. s .. PDF_UTF8
+end
+
+local function ltr_span(text)
+    local s = tostring(text or "")
+    if s == "" then return "" end
+    return LRE_UTF8 .. s .. PDF_UTF8
+end
 
 local function osd_ar(msg_text, duration)
-    mp.osd_message("LLM SubTrans: " .. RLM_UTF8 .. tostring(msg_text) .. RLM_UTF8, duration or 3.5)
+    mp.osd_message("LLM SubTrans: " .. rtl_ui(msg_text), duration or 3.5)
 end
 
 local function detect_is_windows()
@@ -1101,14 +1116,16 @@ local function update_uosc_button()
         icon = "translate",
         active = false,
         badge = nil,
-        tooltip = "ترجمة الحوار الذكية (" .. m.label .. ") [Ctrl+t]",
+        tooltip = rtl_ui("ترجمة الحوار الذكية (" .. ltr_span(m.label) .. ") [" .. ltr_span("Ctrl+t") .. "]"),
         command = "script-binding " .. SCRIPT_NAME .. "/open_menu",
     }
 
     if running then
         btn.active = true
         btn.badge = (last_pct_str ~= "" and last_pct_str) or "..."
-        btn.tooltip = live_status_detail ~= "" and live_status_detail or ("جاري بث الترجمة (" .. m.label .. ")")
+        btn.tooltip = rtl_ui(
+            live_status_detail ~= "" and live_status_detail or ("جاري بث الترجمة (" .. ltr_span(m.label) .. ")")
+        )
     elseif tr_sid and cur_sid == tr_sid then
         btn.active = true
         btn.badge = lang_code:upper()
@@ -1240,7 +1257,7 @@ local function llm_subtrans_translate(opts_override)
         local c = color_prefix or ""
         local safe_label = escape_ass_text(active_model_label)
         local safe_msg = escape_ass_text(status_msg)
-        ov.data = "{\\an7}{\\b1}{\\fs28}LLM SubTrans (" .. safe_label .. "){\\b0} - " .. c .. RLM_UTF8 .. safe_msg .. RLM_UTF8
+        ov.data = "{\\an7}{\\b1}{\\fs28}LLM SubTrans (" .. safe_label .. "){\\b0} - " .. c .. rtl_ui(safe_msg)
         ov:update()
     end
 
@@ -1646,8 +1663,8 @@ local function build_uosc_menu()
 
     if running then
         items[#items + 1] = {
-            title = "إيقاف البث مؤقتاً (يمكن استئنافه لاحقاً بـ Ctrl+t)",
-            hint = live_status_detail ~= "" and live_status_detail or "قيد العمل",
+            title = rtl_ui("إيقاف البث مؤقتاً (" .. ltr_span("Ctrl+t") .. ")"),
+            hint = rtl_ui(live_status_detail ~= "" and live_status_detail or "قيد العمل"),
             icon = "stop_circle",
             active = true,
             value = { "action", "cancel" },
@@ -1662,7 +1679,7 @@ local function build_uosc_menu()
 
         if is_partial then
             items[#items + 1] = {
-                title = "استئناف الترجمة المتوقفة بذكاء (Smart Resume · " .. fmt_badge .. ")",
+                title = rtl_ui("استئناف الترجمة المتوقفة (" .. ltr_span("Smart Resume · " .. fmt_badge) .. ")"),
                 hint = tr and describe_track(tr) or "Ctrl+t",
                 icon = "play_circle_outline",
                 bold = true,
@@ -1670,14 +1687,14 @@ local function build_uosc_menu()
                 value = { "action", "resume" },
             }
             items[#items + 1] = {
-                title = "إعادة الترجمة من الصفر (" .. m.label .. ")",
-                hint = "مسح الجزء السابق",
+                title = rtl_ui("إعادة الترجمة من الصفر (" .. ltr_span(m.label) .. ")"),
+                hint = rtl_ui("مسح الجزء السابق"),
                 icon = "refresh",
                 value = { "action", "force_start" },
             }
         else
             items[#items + 1] = {
-                title = "ترجمة الحوار إلى " .. lang_label .. " (Live " .. fmt_badge .. ")",
+                title = rtl_ui("ترجمة الحوار إلى " .. lang_label .. " (" .. ltr_span("Live " .. fmt_badge) .. ")"),
                 hint = tr and describe_track(tr) or "Ctrl+t",
                 icon = "auto_awesome",
                 bold = true,
@@ -1685,8 +1702,8 @@ local function build_uosc_menu()
             }
             if has_out then
                 items[#items + 1] = {
-                    title = "إعادة ترجمة الفيديو من الصفر (" .. m.label .. ")",
-                    hint = "استبدال الترجمة المحفوظة",
+                    title = rtl_ui("إعادة ترجمة الفيديو من الصفر (" .. ltr_span(m.label) .. ")"),
+                    hint = rtl_ui("استبدال الترجمة المحفوظة"),
                     icon = "refresh",
                     value = { "action", "force_start" },
                 }
@@ -1696,8 +1713,8 @@ local function build_uosc_menu()
 
     local dual_active = (mp.get_property("secondary-sid") or "no") ~= "no"
     items[#items + 1] = {
-        title = "الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)",
-        hint = dual_active and "مفعّلة (Alt+t)" or "مطفأة (Alt+t)",
+        title = rtl_ui("الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)"),
+        hint = rtl_ui((dual_active and "مفعّلة" or "مطفأة") .. " (" .. ltr_span("Alt+t") .. ")"),
         icon = "subtitles",
         active = dual_active,
         keep_open = true,
@@ -1705,8 +1722,8 @@ local function build_uosc_menu()
     }
 
     items[#items + 1] = {
-        title = "الحوار الصافي فقط (إزالة [يتنهد] و(يهمس) ومؤثرات SDH)",
-        hint = options.strip_sdh and "مفعّل ✓" or "مطفأ",
+        title = rtl_ui("الحوار الصافي فقط (إزالة [يتنهد] و(يهمس) ومؤثرات " .. ltr_span("SDH") .. ")"),
+        hint = rtl_ui(options.strip_sdh and "مفعّل ✓" or "مطفأ"),
         icon = options.strip_sdh and "check_circle" or "radio_button_unchecked",
         active = options.strip_sdh,
         keep_open = true,
@@ -1715,7 +1732,7 @@ local function build_uosc_menu()
     }
 
     items[#items + 1] = {
-        title = "النماذج المتاحة (" .. active_cfg.provider .. "):",
+        title = rtl_ui("النماذج المتاحة (" .. ltr_span(active_cfg.provider) .. "):"),
         selectable = false,
         muted = true,
         italic = true,
@@ -1725,7 +1742,7 @@ local function build_uosc_menu()
         local selected = (mod.id == active_cfg.model)
         items[#items + 1] = {
             title = mod.label,
-            hint = mod.hint,
+            hint = rtl_ui(mod.hint),
             icon = selected and "radio_button_checked" or "radio_button_unchecked",
             active = selected,
             keep_open = true,
@@ -1742,17 +1759,18 @@ local function build_uosc_menu()
     if #candidates > 1 and not running then
         local sub_items = {}
         for _, tr in ipairs(candidates) do
-            local tag = tr.external and "خارجي" or (is_sdh_track(tr) and "مدمج SDH" or "مدمج حوار صافي")
+            local tag = tr.external and "خارجي"
+                or (is_sdh_track(tr) and ("مدمج " .. ltr_span("SDH")) or "مدمج حوار صافي")
             sub_items[#sub_items + 1] = {
                 title = describe_track(tr),
-                hint = tag,
+                hint = rtl_ui(tag),
                 icon = "translate",
                 value = { "track", tr.id },
             }
         end
         items[#items + 1] = {
-            title = "اختيار مسار مصدر محدد للترجمة منه",
-            hint = tostring(#candidates) .. " مسارات",
+            title = rtl_ui("اختيار مسار مصدر محدد للترجمة منه"),
+            hint = rtl_ui(tostring(#candidates) .. " مسارات"),
             separator = true,
             items = sub_items,
         }
@@ -1760,8 +1778,10 @@ local function build_uosc_menu()
 
     return {
         type = "llm_subtrans_menu",
-        title = "ترجمة الأفلام بالذكاء الاصطناعي (mpv-live-subtrans v" .. VERSION .. ")",
-        footnote = "Ctrl+t بدء/استئناف/إيقاف  |  Alt+t الترجمة المزدوجة  |  Ctrl+Shift+t هذه القائمة",
+        title = rtl_ui("ترجمة الأفلام بالذكاء الاصطناعي (" .. ltr_span("mpv-live-subtrans v" .. VERSION) .. ")"),
+        footnote = rtl_ui(
+            ltr_span("Ctrl+t") .. " بدء/إيقاف  |  " .. ltr_span("Alt+t") .. " ترجمة مزدوجة  |  " .. ltr_span("Ctrl+Shift+t") .. " هذه القائمة"
+        ),
         search_style = "disabled",
         callback = { SCRIPT_NAME, "uosc-callback" },
         items = items,
@@ -1938,6 +1958,9 @@ if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
         compute_target_paths = compute_target_paths,
         cleanup_ipc_files = cleanup_ipc_files,
         detect_uosc_on_disk = detect_uosc_on_disk,
+        rtl_ui = rtl_ui,
+        ltr_span = ltr_span,
+        build_uosc_menu = build_uosc_menu,
         osd_ar = osd_ar,
     }
 end

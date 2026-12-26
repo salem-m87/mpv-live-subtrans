@@ -1426,5 +1426,331 @@ class V202AuditFixesTests(unittest.TestCase):
         self.assertTrue(subtrans.is_cue_translated_vs_source(src, fr, target_is_arabic=False))
 
 
+class V204BluRayAssEngineTests(unittest.TestCase):
+    """Comprehensive Blu-ray anime ASS tests (simulating [LostYears] fansub structure)."""
+
+    def test_bluray_five_layer_filter_comments_and_roundtrip(self) -> None:
+        custom_fx_lines = [
+            f"Dialogue: 0,0:01:{i:02d}.00,0:01:{i:02d}.50,CustomFX,,0,0,0,,{chr(97 + (i % 26))}"
+            for i in range(20)
+        ]
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "PlayResX: 1920",
+                "PlayResY: 1080",
+                "",
+                "[V4+ Styles]",
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding",
+                "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,0",
+                "",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                # Comment: must survive round-trip verbatim
+                "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,template line,!retime()!",
+                # Layer 1: Effect=fx & Effector [fx]
+                "Dialogue: 0,0:00:01.00,0:00:02.00,OPR,,0,0,0,fx,{\\pos(640,65)}k",
+                "Dialogue: 0,0:00:01.00,0:00:02.00,EDE,,0,0,0,Effector [fx],{Kara Effector 3.6 legacy: fx}y",
+                # Layer 2: Vector drawing (\p1, \p4) vs hybrid (\p1...\p0) vs \pbo (NOT drawing!)
+                "Dialogue: 0,0:00:02.00,0:00:04.00,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100",
+                "Dialogue: 0,0:00:02.50,0:00:04.50,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}Hello after icon",
+                "Dialogue: 0,0:00:03.00,0:00:05.00,Default,,0,0,0,,{\\pbo-5}Baseline offset dialogue",
+                # Layer 3: Invisible transparent text vs fade-in with \t(...)
+                "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\\alpha&HFF&}Invisible placeholder",
+                "Dialogue: 0,0:00:04.50,0:00:06.50,Default,,0,0,0,,{\\alpha&HFF&\\t(0,300,\\alpha&H00&)}Fading in line",
+                # Layer 4: Inline karaoke \k tag & OP/ED style name
+                "Dialogue: 0,0:00:05.00,0:00:08.00,Default,,0,0,0,,{\\k50}La {\\kf80}la la",
+                "Dialogue: 0,0:00:06.00,0:00:08.00,OPL,,0,0,0,,{=0}BOKUYABA",
+                # Clean dialogue with inline ASS comment `{=0}` that must be stripped before LLM
+                "Dialogue: 0,0:00:09.00,0:00:11.00,Default,,0,0,0,,{=0}My name is Kyotaro.",
+                *custom_fx_lines,
+            ]
+        )
+
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        cue_texts = [c.text_lines[0] for c in doc.cues]
+        self.assertEqual(
+            cue_texts,
+            [
+                "Hello after icon",
+                "Baseline offset dialogue",
+                "Fading in line",
+                "My name is Kyotaro.",
+            ],
+        )
+
+        # Render and verify round-trip preservation of Comment + passthrough lines
+        tr_map = {
+            c.seq: subtrans.DialogueCue(c.seq, c.time_line, [f"ترجمة {c.seq}"])
+            for c in doc.cues
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertIn("Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,template line,!retime()!", rendered)
+        self.assertIn("Dialogue: 0,0:00:01.00,0:00:02.00,OPR,,0,0,0,fx,{\\pos(640,65)}k", rendered)
+        self.assertIn("Dialogue: 0,0:00:02.00,0:00:04.00,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100", rendered)
+        self.assertIn("Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\\alpha&HFF&}Invisible placeholder", rendered)
+        self.assertIn("Dialogue: 0,0:01:00.00,0:01:00.50,CustomFX,,0,0,0,,a", rendered)
+        # Ensure `\t(0,300,\alpha&H00&)` stayed completely intact (balanced-paren tokenizer)
+        self.assertIn(r"{\alpha&HFF&\t(0,300,\alpha&H00&)}", rendered)
+
+    def test_frame_by_frame_sign_dedup_and_default_non_dedup(self) -> None:
+        sign_frames = []
+        for i in range(25):
+            ms0 = 10000 + i * 40
+            ms1 = ms0 + 40
+            t0 = subtrans.ms_to_ass_timestamp(ms0)
+            t1 = subtrans.ms_to_ass_timestamp(ms1)
+            x = 980 - i * 2
+            sign_frames.append(
+                f"Dialogue: 0,{t0},{t1},Sign,,0,0,0,,{{\\pos({x},485)\\frz-25\\t(0,40,\\fscx105)\\b1}}Year 2 Class 3"
+            )
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                "Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Wait!",
+                *sign_frames,
+                "Dialogue: 0,0:00:15.00,0:00:16.50,Default,,0,0,0,,Wait!",
+            ]
+        )
+
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        # 2 Default cues ("Wait!" x2 MUST NOT dedup) + ONLY 1 unique Sign cue (25 frames -> 1 cue!)
+        self.assertEqual(len(doc.cues), 3)
+        self.assertEqual(doc.cues[0].text_lines, ["Wait!"])
+        self.assertEqual(doc.cues[1].text_lines, ["Year 2 Class 3"])
+        self.assertEqual(doc.cues[2].text_lines, ["Wait!"])
+
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["انتظر!"]),
+            2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["السنة الثانية، الصف الثالث"]),
+            3: subtrans.DialogueCue(3, doc.cues[2].time_line, ["انتظري!"]),
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        sign_out_lines = [ln for ln in rendered.splitlines() if ",Sign," in ln]
+        self.assertEqual(len(sign_out_lines), 25)
+        self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_out_lines[0])
+        self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_out_lines[-1])
+        self.assertIn("انتظر!", rendered)
+        self.assertIn("انتظري!", rendered)
+
+    def test_mid_tag_masking_collision_guard_and_per_letter_gradient_simplify(self) -> None:
+        # Case A: Mid-line color tag + collision with literal `⟦M0⟧` in source text
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                r"Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\pos(640,80)\t(0,200,\fscx110)}Code ⟦M0⟧ {\c&H0000FF&}Alert{\r}",
+                # Case B: Per-letter gradient (`H{\c...}o{\c...}m{\c...}e`) -> simplified cleanly
+                r"Dialogue: 0,0:00:04.00,0:00:06.00,Sign,,0,0,0,,{\pos(500,300)\c&H413A38&}H{\c&H423B39&}o{\c&H433C3A&}m{\c&H443D3B&}e",
+            ]
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        self.assertEqual(len(doc.cues), 2)
+        # Collision guard must have picked `⟪M0⟫` instead of `⟦M0⟧`
+        self.assertIn("⟪M0⟫", doc.cues[0].text_lines[0])
+        self.assertIn("⟪M1⟫", doc.cues[0].text_lines[0])
+        self.assertIn("⟦M0⟧", doc.cues[0].text_lines[0])
+        # Per-letter gradient must produce clean readable word `Home`
+        self.assertEqual(doc.cues[1].text_lines, ["Home"])
+
+        # Simulate LLM returning cue 1 with `⟪M0⟫` preserved and `⟪M1⟫` dropped
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["رمز ⟪M0⟫ تنبيه"]),
+            2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["المنزل"]),
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertIn(r"{\pos(640,80)\t(0,200,\fscx110)}" + subtrans.RLM + r"رمز {\c&H0000FF&} تنبيه", rendered)
+        self.assertNotIn("⟪M0⟫", rendered)
+        self.assertNotIn("⟪M1⟫", rendered)
+        self.assertIn(r"{\pos(500,300)\c&H413A38&}" + subtrans.RLM + "المنزل", rendered)
+
+    def test_libass_295_rtl_rlm_after_every_newline_and_literal_backslash_N(self) -> None:
+        ass_src = (
+            "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            r"Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an8\pos(960,80)}Line one\NLine two" + "\n"
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        # Simulate LLM emitting literal `\N` inside one line plus an extra RLM
+        tr_map = {
+            1: subtrans.DialogueCue(
+                1,
+                doc.cues[0].time_line,
+                [subtrans.RLM + r"<i>السطر الأول!</i>\Nالسطر الثاني؟"],
+            )
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        expected_tail = (
+            r"{\an8\pos(960,80)}"
+            + subtrans.RLM
+            + r"{\i1}السطر الأول!{\i0}"
+            + r"\N"
+            + subtrans.RLM
+            + "السطر الثاني؟"
+        )
+        self.assertIn(expected_tail, rendered)
+        self.assertNotIn(subtrans.RLM + subtrans.RLM, rendered)
+
+    def test_sign_dedup_smart_checkpoint_and_resume_preserves_all_frames(self) -> None:
+        """E2E .partial checkpoint + resume test for deduplicated 25-frame signs via mock SSE."""
+        sign_frames = []
+        for i in range(25):
+            ms0 = 10000 + i * 40
+            ms1 = ms0 + 40
+            t0 = subtrans.ms_to_ass_timestamp(ms0)
+            t1 = subtrans.ms_to_ass_timestamp(ms1)
+            x = 980 - i * 2
+            sign_frames.append(
+                f"Dialogue: 0,{t0},{t1},Sign,,0,0,0,,{{\\pos({x},485)\\frz-25\\t(0,40,\\fscx105)\\b1}}Year 2 Class 3"
+            )
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[V4+ Styles]",
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding",
+                "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,0",
+                "Style: Sign,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,0",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,template line,!retime()!",
+                "Dialogue: 0,0:00:00.50,0:00:01.00,OPR,,0,0,0,fx,{\\pos(640,65)}k",
+                "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Good morning.",
+                "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,How are you?",
+                "Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,I am fine.",
+                "Dialogue: 0,0:00:08.00,0:00:09.00,Default,,0,0,0,,Look at that sign.",
+                *sign_frames,
+                "Dialogue: 0,0:00:20.00,0:00:22.00,Default,,0,0,0,,Let's go!",
+                "Dialogue: 0,0:00:23.00,0:00:25.00,Default,,0,0,0,,See you tomorrow.",
+            ]
+        )
+
+        # Cues: #1..#4 Default, #5="Year 2 Class 3" (25 frames!), #6..#7 Default
+        translations = {
+            1: "صباح الخير",
+            2: "كيف حالك؟",
+            3: "أنا بخير",
+            4: "انظر إلى تلك اللافتة",
+            5: "السنة الثانية، الصف الثالث",
+            6: "هيا بنا!",
+            7: "أراك غداً",
+        }
+        requested_batches: List[List[int]] = []
+        fail_on_batch_num = [2]  # Interrupt run 1 on batch 2 (cue #3) so .partial persists
+
+        class _DedupResumeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                user_msg = body["messages"][-1]["content"]
+                marker = "<<<DIALOGUE_NDJSON>>>"
+                payload = user_msg.split(marker, 1)[1].strip() if marker in user_msg else ""
+                ids = [int(json.loads(ln)["i"]) for ln in payload.splitlines() if ln.strip().startswith("{")]
+                requested_batches.append(ids)
+
+                if fail_on_batch_num[0] == len(requested_batches):
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"simulated interrupt"}}')
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for seq in ids:
+                    nd = json.dumps({"i": seq, "t": translations[seq]}, ensure_ascii=False) + "\n"
+                    evt = json.dumps({"choices": [{"delta": {"content": nd}, "finish_reason": None}]})
+                    self.wfile.write(f"data: {evt}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _DedupResumeHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src_ass = td_p / "ep01.en.ass"
+                out_ass = td_p / "ep01.ar.ass"
+                ipc_p = td_p / "run.progress"
+                partial_p = td_p / "ep01.ass.partial"
+                src_ass.write_text(ass_src, encoding="utf-8")
+
+                def _make_cfg() -> subtrans.CLIConfig:
+                    return subtrans.CLIConfig(
+                        model="mock-model",
+                        fallback_models="mock-model",
+                        base_url=f"http://127.0.0.1:{port}/v1",
+                        ffmpeg_bin="",
+                        video_url=str(td_p / "ep01.mkv"),
+                        sub_track_id=0,
+                        ff_index=-1,
+                        subtitle_url=str(src_ass),
+                        sub_codec="ass",
+                        dest_lang="Natural Cinematic Modern Standard Arabic",
+                        extra_prompt="",
+                        batch_size=6,
+                        first_batch_size=6,
+                        output_path=str(out_ass),
+                        output_format="ass",
+                        ipc_path=str(ipc_p),
+                        checkpoint_path=str(partial_p),
+                        glossary_scope="off",
+                        strip_sdh="yes",
+                        force_restart=False,
+                        polish_arabic="no",
+                    )
+
+                # Run 1: translates batch 1 ([1..6], including 25-frame sign #5) then fails on batch 2 ([7])
+                with self.assertRaises(RuntimeError):
+                    subtrans.run_pipeline(_make_cfg(), ipc_p)
+
+                self.assertTrue(partial_p.is_file(), ".partial checkpoint must persist after interruption")
+                partial_data = json.loads(partial_p.read_text(encoding="utf-8"))
+                self.assertEqual(sorted(int(k) for k in partial_data["cues"].keys()), [1, 2, 3, 4, 5, 6])
+
+                # Run 2: resume from .partial -> must ONLY request cue [7], never re-request [1..6]
+                fail_on_batch_num[0] = -1
+                requested_batches.clear()
+                subtrans.run_pipeline(_make_cfg(), ipc_p)
+
+                self.assertEqual(requested_batches, [[7]], "Resume must only translate missing cue [7]")
+                self.assertFalse(partial_p.is_file(), ".partial must be cleaned up after 100% completion")
+
+                final_ass = out_ass.read_text(encoding="utf-8-sig")
+                sign_lines = [ln for ln in final_ass.splitlines() if ",Sign," in ln]
+                self.assertEqual(len(sign_lines), 25, "All 25 deduplicated sign frames must survive resume")
+                self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_lines[0])
+                self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_lines[-1])
+                self.assertIn("صباح الخير", final_ass)
+                self.assertIn("هيا بنا!", final_ass)
+                self.assertIn("أراك غداً", final_ass)
+                self.assertIn("Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,template line,!retime()!", final_ass)
+                self.assertIn("Dialogue: 0,0:00:00.50,0:00:01.00,OPR,,0,0,0,fx,{\\pos(640,65)}k", final_ass)
+
+                # Run 3: re-running on completed .ar.ass without .partial -> 0 API requests!
+                requested_batches.clear()
+                subtrans.run_pipeline(_make_cfg(), ipc_p)
+                self.assertEqual(requested_batches, [], "Completed deduplicated .ar.ass must require 0 API calls")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

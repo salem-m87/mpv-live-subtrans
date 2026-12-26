@@ -2,6 +2,16 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.4] - 2026-12-27
+
+### Added & Improved
+- **Blu-ray Anime ASS Engine (`subtrans.py`):**
+  - **5-Layer Smart Passthrough Filter + Round-Trip `Comment:` Preservation:** Preserves `Comment:` events and skips non-dialogue effects untouched (keeping them in the final `.ar.ass` at zero LLM cost): (1) `Effect` column (`fx`, `Effector [fx]`, `karaoke`, `template`, `code`), (2) stateful `\p1..9` / `\p0` vector drawing scanner (excluding `\pbo`), (3) fully transparent `\alpha&HFF&` lines (unless animated via `\t(...)`), (4) karaoke tags (`\k`/`\kf`/`\ko`/`\kt`) & OP/ED/Romaji styles, and (5) automatic statistical detector for arbitrarily named per-letter karaoke styles.
+  - **Frame-by-Frame Sign Deduplication:** Collapses multi-frame animated typeset signs (e.g., 100+ motion-tracked frames with unique `\pos`/`\frz`/`\t(...)`) into a single LLM translation request while restoring every frame's exact original transforms and timestamps — reducing typical Blu-ray anime fansub payloads by ~95–97% while keeping spoken `Default` dialogue never deduplicated.
+  - **Balanced-Paren Override Tokenizer, Mid-Line Tag Masking & `libass #295` RTL:** Keeps nested `\t(...)` / `\clip(...)` tags intact, strips invisible `{comment}` brace blocks (`{=0}`, `{Kara Effector...}`), protects genuine mid-line overrides with collision-guarded placeholders (automatically simplifying per-letter color gradients so the LLM sees clean words), and guarantees `U+200F (RLM)` after every `\N` hard line break.
+- **Native Arabic BiDi Formatting in `uosc` Menu & Live OSD (`main.lua`):** Wrapped Arabic UI titles, hints, footnotes, tooltips, and live OSD banners in `RLE/RLM...PDF` with `LRE...PDF` isolation for Latin tokens (`mpv-live-subtrans`, `Ctrl+t`, `Alt+t`, `SDH`), fixing inverted parentheses and overlapping text in `libass`.
+- Expanded automated tests to **45 Python/mpv tests + 10 Lua behavioral suites**.
+
 ## [v2.0.3] - 2026-12-26
 
 ### Added
