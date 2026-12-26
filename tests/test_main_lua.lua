@@ -176,6 +176,7 @@ if not ok_exec or type(mod) ~= "table" then
 end
 
 local tests_run = 0
+local tests_failed = 0
 local function assert_eq(actual, expected, label)
     if actual ~= expected then
         error(string.format("%s: expected %s, got %s", label or "assert_eq", tostring(expected), tostring(actual)), 2)
@@ -192,19 +193,15 @@ local function run_test(name, fn)
     tests_run = tests_run + 1
     local ok, err = pcall(fn)
     if not ok then
+        tests_failed = tests_failed + 1
         io.stderr:write("[FAIL] " .. name .. ": " .. tostring(err) .. "\n")
-        if running_inside_mpv then
-            real_mp.commandv("quit", "1")
-        else
-            os.exit(1)
-        end
     else
         io.stdout:write("[PASS] " .. name .. "\n")
     end
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.0.2", "VERSION")
+    assert_eq(mod.VERSION, "2.0.3", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -351,7 +348,41 @@ run_test("test_persist_conf_key_bom_and_spaces_N9", function()
     assert_true(updated:find("old-model", 1, true) == nil, "old model must not be duplicated")
 end)
 
-io.stdout:write(string.format("All %d Lua behavioral tests PASSED.\n", tests_run))
-if running_inside_mpv then
-    real_mp.commandv("quit", "0")
+run_test("test_uosc_disk_fallback_load_order", function()
+    local orig_cmd = mock_mp.command_native
+    local fake_uosc_dir = "/mock/mpv/scripts/uosc"
+    local fake_uosc_lua = "/mock/mpv/scripts/uosc.lua"
+    mock_state.dirs[fake_uosc_dir] = nil
+    mock_state.files[fake_uosc_lua] = nil
+
+    mock_mp.command_native = function(cmd)
+        if type(cmd) == "table" and cmd[1] == "expand-path" then
+            if cmd[2] == "~~/scripts/uosc" then return fake_uosc_dir end
+            if cmd[2] == "~~/scripts/uosc.lua" then return fake_uosc_lua end
+        end
+        return orig_cmd(cmd)
+    end
+
+    assert_true(not mod.detect_uosc_on_disk(), "must be false when neither scripts/uosc nor uosc.lua exists")
+    mock_state.dirs[fake_uosc_dir] = true
+    assert_true(mod.detect_uosc_on_disk(), "must detect scripts/uosc directory")
+    mock_state.dirs[fake_uosc_dir] = nil
+    mock_state.files[fake_uosc_lua] = true
+    assert_true(mod.detect_uosc_on_disk(), "must detect scripts/uosc.lua file")
+    mock_state.files[fake_uosc_lua] = nil
+    mock_mp.command_native = orig_cmd
+end)
+
+if tests_failed > 0 then
+    io.stderr:write(string.format("%d of %d Lua behavioral tests FAILED.\n", tests_failed, tests_run))
+    if running_inside_mpv then
+        real_mp.commandv("quit", "1")
+    else
+        os.exit(1)
+    end
+else
+    io.stdout:write(string.format("All %d Lua behavioral tests PASSED.\n", tests_run))
+    if running_inside_mpv then
+        real_mp.commandv("quit", "0")
+    end
 end

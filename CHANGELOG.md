@@ -2,6 +2,16 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.3] - 2026-12-26
+
+### Added
+- **Modern Windows GUI Installer & Updater (`install.ps1`):** Zero-dependency dark-theme WPF desktop installer (bilingual Arabic RTL / English LTR) launched via one PowerShell line (`irm ... | iex`). Automatically locates standard or portable `mpv` folders (running process, registry, Scoop, common paths), detects saved API keys across `llm_subtrans.conf`, `mpv.conf`, and OS environment variables, checks/installs Python & FFmpeg via `winget`, manages the `uosc` toolbar button cleanly, and offers smart 4-state actions (*Install / Update / Save Changes locally / Reinstall*).
+- **Linux & macOS One-Line Installer (`install.sh`):** Automatic release download (with GitHub redirect fallback), config preservation, and interactive API key setup (`curl -fsSL ... | bash`).
+
+### Fixed
+- **Load-order-safe `uosc` toolbar button (`button:llm_subtrans`):** Added `detect_uosc_on_disk()` fallback in `main.lua` (`~~/scripts/uosc` and `~~/scripts/uosc.lua`) triggered after startup, on `file-loaded`, and when opening the menu so `button:llm_subtrans` and `Ctrl+Shift+t` always activate even when `uosc` loads before `llm-subtrans` and its one-shot `uosc-version` broadcast was already sent.
+- Expanded automated tests to **40 Python/mpv tests + 9 Lua behavioral suites**.
+
 ## [v2.0.2] - 2026-12-26
 
 ### Security

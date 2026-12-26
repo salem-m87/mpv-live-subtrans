@@ -50,7 +50,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"

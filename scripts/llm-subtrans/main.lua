@@ -1,5 +1,5 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
--- Version: 2.0.2
+-- Version: 2.0.3
 -- License: MIT
 --
 -- Key v2.0 features:
@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.0.2"
+local VERSION = "2.0.3"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -1773,7 +1773,33 @@ update_uosc_menu = function()
     mp.commandv("script-message-to", "uosc", "update-menu", utils.format_json(build_uosc_menu()))
 end
 
+local function detect_uosc_on_disk()
+    local uosc_dir = mp.command_native({ "expand-path", "~~/scripts/uosc" })
+    if uosc_dir and dir_exists(uosc_dir) then
+        return true
+    end
+    local uosc_file = mp.command_native({ "expand-path", "~~/scripts/uosc.lua" })
+    if uosc_file and file_exists(uosc_file) then
+        return true
+    end
+    return false
+end
+
+local function activate_uosc_integration()
+    if not uosc_available then
+        uosc_available = true
+        update_uosc_button()
+    end
+end
+
+local function ensure_uosc_detected()
+    if not uosc_available and detect_uosc_on_disk() then
+        activate_uosc_integration()
+    end
+end
+
 local function open_uosc_menu()
+    ensure_uosc_detected()
     if not uosc_available then
         cycle_verified_model()
         return
@@ -1816,13 +1842,6 @@ end)
 -- Lifecycle Hooks (Seek-Aware Live Priority, Load-Order-Safe uosc & Cleanup)
 -- ---------------------------------------------------------------------------
 
-local function activate_uosc_integration()
-    if not uosc_available then
-        uosc_available = true
-        update_uosc_button()
-    end
-end
-
 mp.register_script_message("uosc-version", function()
     activate_uosc_integration()
 end)
@@ -1832,6 +1851,12 @@ mp.observe_property("user-data/uosc/version", "native", function(_, val)
         activate_uosc_integration()
     end
 end)
+
+-- uosc broadcasts `uosc-version` once during its own startup and does not set
+-- `user-data/uosc/version`. If uosc loads before llm-subtrans, we miss that
+-- one-shot broadcast; checking `~~/scripts/uosc` on disk guarantees the
+-- managed toolbar button (`button:llm_subtrans`) still activates cleanly.
+mp.add_timeout(0.4, ensure_uosc_detected)
 
 mp.register_event("seek", function()
     if running and active_ipc_path then
@@ -1843,6 +1868,7 @@ mp.register_event("seek", function()
 end)
 
 mp.register_event("file-loaded", function()
+    ensure_uosc_detected()
     source_sub_sid = nil
     retranslate_confirm_until = 0
     local out_path = compute_target_paths(nil, nil)
@@ -1911,6 +1937,7 @@ if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
         persist_conf_key = persist_conf_key,
         compute_target_paths = compute_target_paths,
         cleanup_ipc_files = cleanup_ipc_files,
+        detect_uosc_on_disk = detect_uosc_on_disk,
         osd_ar = osd_ar,
     }
 end

@@ -61,6 +61,32 @@
 
 ## 🚀 التثبيت
 
+### الطريقة السريعة (الموصى بها — سطر واحد)
+
+- **Windows (مثبّت ومحدّث بواجهة رسومية عصرية — يدعم العربية والإنجليزية):** افتح PowerShell والصق الأمر التالي:
+
+<div dir="ltr">
+
+```powershell
+irm https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.ps1 | iex
+```
+
+</div>
+
+> يكتشف المثبّت مجلد `mpv` تلقائياً (العادي أو المحمول <span dir="ltr">`portable_config`</span>)، يفحص `Python` و`FFmpeg` (مع زر تثبيت مباشر عبر `winget`)، يحفظ مفتاحك وإعداداتك عند التحديث دون مساس بها، ويضيف زر الترجمة لشريط `uosc` بضغطة واحدة.
+
+- **Linux / macOS:** افتح الطرفية والصق:
+
+<div dir="ltr">
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.sh | bash
+```
+
+</div>
+
+### التثبيت اليدوي (اختياري)
+
 1. أغلق مشغّل `mpv`، ثم حمّل أحدث حزمة جاهزة (<span dir="ltr">`.zip`</span>) من صفحة [الإصدارات (Releases / Latest)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
 2. فك الضغط مباشرة داخل مجلد إعدادات `mpv` الخاص بنظامك:
 
@@ -207,6 +233,24 @@ Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`*
 ---
 
 ## 🚀 Installation
+
+### Quick Install (Recommended — One-Line)
+
+- **Windows (Modern Dark GUI Installer & Updater — Arabic RTL & English):** Open PowerShell and run:
+
+```powershell
+irm https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.ps1 | iex
+```
+
+> Auto-detects your standard or portable (`portable_config`) `mpv` folder, checks `Python` & `FFmpeg` (with one-click `winget` install), preserves your existing API key & settings during updates, and optionally adds the `uosc` toolbar button with one click.
+
+- **Linux / macOS:** Open your terminal and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.sh | bash
+```
+
+### Manual Installation (Optional)
 
 1. Close `mpv`, download the latest release `.zip` from [Releases (Latest)](../../releases/latest) *(or copy `scripts/llm-subtrans/` from this repository)*.
 2. Extract it directly into your `mpv` configuration folder:

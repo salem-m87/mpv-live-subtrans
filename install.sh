@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# mpv-live-subtrans — One-line installer & updater for Linux / macOS
+# License: MIT | Usage: curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.sh | bash
+
+set -euo pipefail
+
+REPO_SLUG="salem-m87/mpv-live-subtrans"
+MPV_DIR="${MPV_CONFIG_DIR:-$HOME/.config/mpv}"
+
+echo "============================================================"
+echo "  mpv-live-subtrans — Installer / Updater (Linux & macOS)"
+echo "============================================================"
+echo ""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir) MPV_DIR="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+echo "Target mpv config directory: $MPV_DIR"
+
+OLD_VER=""
+if [[ -f "$MPV_DIR/scripts/llm-subtrans/subtrans.py" ]]; then
+  OLD_VER="$(grep -oE '^VERSION = "[^"]+"' "$MPV_DIR/scripts/llm-subtrans/subtrans.py" | head -n 1 | cut -d'"' -f2 || true)"
+  echo "  [i] Existing installation detected (v${OLD_VER:-unknown}) — updating while preserving your config."
+fi
+
+# 1. Check requirements
+PY_BIN=""
+for cand in python3 python; do
+  if command -v "$cand" >/dev/null 2>&1; then
+    if "$cand" -c 'import sys; assert sys.version_info >= (3, 8)' >/dev/null 2>&1; then
+      PY_BIN="$cand"
+      break
+    fi
+  fi
+done
+
+if [[ -n "$PY_BIN" ]]; then
+  echo "  [OK] Python: $("$PY_BIN" --version 2>&1)"
+else
+  echo "  [!!] Python 3.8+ not found (required). Install python3 first."
+fi
+
+if command -v ffmpeg >/dev/null 2>&1; then
+  echo "  [OK] FFmpeg found"
+else
+  echo "  [--] FFmpeg not found (optional; only needed for embedded MKV/MP4 tracks)"
+fi
+
+# 2. Fetch latest release zip (with redirect fallback if GitHub API is rate-limited)
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+echo ""
+echo "Fetching latest release from GitHub..."
+ZIP_URL=""
+TAG_NAME=""
+if API_JSON="$(curl -fsSL -H "User-Agent: mpv-live-subtrans-installer" "https://api.github.com/repos/$REPO_SLUG/releases/latest" 2>/dev/null)"; then
+  ZIP_URL="$(echo "$API_JSON" | grep -oE '"browser_download_url":[[:space:]]*"[^"]+mpv-live-subtrans-[^"]+\.zip"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')"
+  TAG_NAME="$(echo "$API_JSON" | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')"
+fi
+
+if [[ -z "$ZIP_URL" ]]; then
+  FINAL_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO_SLUG/releases/latest")"
+  TAG_NAME="${FINAL_URL##*/}"
+  ZIP_URL="https://github.com/$REPO_SLUG/releases/download/$TAG_NAME/mpv-live-subtrans-$TAG_NAME.zip"
+fi
+
+if [[ -z "$ZIP_URL" || -z "$TAG_NAME" ]]; then
+  echo "Error: Could not resolve latest release zip URL." >&2
+  exit 1
+fi
+
+echo "Downloading $TAG_NAME..."
+curl -fsSL -H "User-Agent: mpv-live-subtrans-installer" "$ZIP_URL" -o "$TMP_DIR/release.zip"
+
+mkdir -p "$MPV_DIR"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -oq "$TMP_DIR/release.zip" -d "$MPV_DIR"
+elif [[ -n "$PY_BIN" ]]; then
+  "$PY_BIN" -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_DIR/release.zip" "$MPV_DIR"
+else
+  echo "Error: Neither unzip nor python3 is available to extract release.zip." >&2
+  exit 1
+fi
+
+CONF_PATH="$MPV_DIR/script-opts/llm_subtrans.conf"
+EXAMPLE_PATH="$MPV_DIR/script-opts/llm_subtrans.conf.example"
+if [[ ! -f "$CONF_PATH" && -f "$EXAMPLE_PATH" ]]; then
+  cp "$EXAMPLE_PATH" "$CONF_PATH"
+fi
+
+# 3. Interactive API key setup when an interactive terminal is attached
+if [[ -t 0 || -t 1 ]] && (exec </dev/tty) 2>/dev/null; then
+  HAS_KEY=0
+  if [[ -f "$CONF_PATH" ]] && grep -qE '^[[:space:]]*(api_key|api_key_file)[[:space:]]*=[[:space:]]*[^[:space:]]+' "$CONF_PATH"; then
+    HAS_KEY=1
+  fi
+  echo ""
+  if [[ "$HAS_KEY" -eq 1 ]]; then
+    echo "An API key is already saved in $CONF_PATH (preserved automatically)."
+    read -r -p "Press Enter to keep it, or paste a new Gemini API key to replace it: " NEW_KEY </dev/tty || true
+  else
+    echo "Get a free Gemini API key: https://aistudio.google.com/apikey"
+    read -r -p "Paste your Gemini API key (or press Enter to set it later): " NEW_KEY </dev/tty || true
+  fi
+  NEW_KEY="${NEW_KEY#\"}"
+  NEW_KEY="${NEW_KEY%\"}"
+  NEW_KEY="${NEW_KEY#\'}"
+  NEW_KEY="${NEW_KEY%\'}"
+  if [[ -n "$NEW_KEY" ]]; then
+    mkdir -p "$(dirname "$CONF_PATH")"
+    if [[ -n "$PY_BIN" ]]; then
+      "$PY_BIN" - "$CONF_PATH" "$NEW_KEY" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+key = sys.argv[2]
+lines = p.read_text(encoding="utf-8-sig").splitlines() if p.exists() else []
+replaced = False
+out = []
+for ln in lines:
+    if not replaced and re.match(r"^\s*api_key\s*=", ln):
+        out.append(f"api_key={key}")
+        replaced = True
+    else:
+        out.append(ln)
+if not replaced:
+    out.append(f"api_key={key}")
+p.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
+    else
+      ESC_KEY="$(printf '%s' "$NEW_KEY" | sed -e 's/[\\&|]/\\&/g')"
+      if [[ -f "$CONF_PATH" ]] && grep -qE '^[[:space:]]*api_key[[:space:]]*=' "$CONF_PATH"; then
+        sed -i.bak -E "s|^[[:space:]]*api_key[[:space:]]*=.*|api_key=$ESC_KEY|" "$CONF_PATH" && rm -f "$CONF_PATH.bak"
+      else
+        printf '\napi_key=%s\n' "$NEW_KEY" >> "$CONF_PATH"
+      fi
+    fi
+    chmod 600 "$CONF_PATH" 2>/dev/null || true
+    echo "  [OK] Saved API key to $CONF_PATH"
+  fi
+fi
+
+echo ""
+if [[ -n "$OLD_VER" ]]; then
+  echo "Updated mpv-live-subtrans (v$OLD_VER -> $TAG_NAME) in $MPV_DIR"
+else
+  echo "Installed mpv-live-subtrans ($TAG_NAME) into $MPV_DIR"
+fi
+echo "Open any video in mpv and press Ctrl+t to start live translation!"
