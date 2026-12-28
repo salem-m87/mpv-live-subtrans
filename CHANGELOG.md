@@ -2,6 +2,19 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.0.5] - 2026-12-28
+
+### Fixed
+- **Arabic Trailing Punctuation in `libass` (`!`, `.`, `...`, `؟`, `)`):** Wrapped rendered Arabic subtitle lines in `RLE + RLM ... PDF` (`\u202b\u200f...\u202c`) in both `.ass` (`AssDocument.render`) and `.srt` (`format_rtl_aware_lines`), preventing `libass`/FriBidi from throwing trailing punctuation to the visual right side of Arabic lines (`!لا! بل خطئي أنا` → `لا! بل خطئي أنا!`).
+- **Preserve Bracketed Anime Signs under `strip_sdh=yes`:** Scoped SDH stripping to spoken dialogue styles (`Default`, etc.) rather than positioned/typeset `Sign` events so visual signs like `[OPEN]` or `(Closed)` are translated instead of silently dropped.
+- **Single-Digit Hex Alpha (`\alpha&H0&` / `\1a&H0&`):** Evaluated ASS hex alpha values numerically (`int(hex, 16) < 0xFF`) so lines fading back from `\alpha&HFF&` to single-digit `\alpha&H0&` are no longer skipped as invisible.
+- **Preserve Literal Angle Brackets (`<Enter>`, `<Ctrl>`) & Unbalanced Inline Tags:** Narrowed `HTML_TAG_RE` to real subtitle formatting tags and restricted `<b>`/`<u>`/`<s>` → ASS override conversion to balanced tag pairs so literal `<Enter>` or stray `</b>` never gets corrupted.
+- **ASS Filter Precision & Edge Cases:** Added `/` separator support to `ASS_KARAOKE_STYLE_RE` (`OP/ED`), tightened Layer-5 per-letter karaoke detection to avoid false positives on short 2-letter `Menu` labels (`OK`/`ON`/`NO`/`GO`), preserved leading `\p1...\p0` vector icons on hybrid icon+dialogue lines, retained `\pbo` baseline offset tags in leading overrides, and prevented deduplication of short `Default` dialogue lines.
+
+### Improved
+- **Cleaner, Faster-to-Scan `README.md`:** Collapsed Manual Installation, custom `input.conf`/`uosc` snippets, and the 20-option Configuration Table into `<details>` blocks across both Arabic and English sections.
+- Expanded automated tests to **49 Python/mpv tests + 10 Lua behavioral suites**.
+
 ## [v2.0.4] - 2026-12-27
 
 ### Added & Improved

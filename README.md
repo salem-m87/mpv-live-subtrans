@@ -85,7 +85,10 @@ curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/in
 
 </div>
 
-### التثبيت اليدوي (اختياري)
+<details>
+<summary><strong>التثبيت اليدوي والبدائل المتقدمة لمفتاح الـ <span dir="ltr">API</span> (اختياري)</strong></summary>
+
+<br>
 
 1. أغلق مشغّل `mpv`، ثم حمّل أحدث حزمة جاهزة (<span dir="ltr">`.zip`</span>) من صفحة [الإصدارات (Releases / Latest)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
 2. فك الضغط مباشرة داخل مجلد إعدادات `mpv` الخاص بنظامك:
@@ -125,6 +128,8 @@ api_key=YOUR_GEMINI_API_KEY
 
 > **بدائل آمنة بدون كتابة المفتاح في `.conf`:** يمكنك تعيين أحد متغيرات البيئة بالترتيب: <span dir="ltr">`LLM_SUBTRANS_API_KEY`</span> ثم <span dir="ltr">`GEMINI_API_KEY`</span> / <span dir="ltr">`GOOGLE_API_KEY`</span> / <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span>، أو تحديد مسار ملف نصي يحوي المفتاح عبر <span dir="ltr">`api_key_file=/path/to/key.txt`</span>. *(تنبيه أمني: تجنّب تمرير قيمة المفتاح الخام مباشرة عبر سطر أوامر `mpv` مثل <span dir="ltr">`--script-opts=llm_subtrans-api_key=...`</span> لأن نواة `mpv` تسجّل وسائط سطر الأوامر عند تفعيل <span dir="ltr">`--log-file`</span>؛ استخدم <span dir="ltr">`llm_subtrans.conf`</span> أو <span dir="ltr">`api_key_file`</span> بدلاً من ذلك).*
 
+</details>
+
 ---
 
 ## ⌨️ اختصارات التشغيل
@@ -137,7 +142,10 @@ api_key=YOUR_GEMINI_API_KEY
 | <span dir="ltr">**`Alt+t`**</span> | تشغيل أو إيقاف **الترجمة المزدوجة** (المترجمة بالأسفل + المصدر بالأعلى) |
 | <span dir="ltr">**`Ctrl+Shift+t`**</span> | فتح القائمة التفاعلية (مع `uosc`)، أو التبديل المباشر بين النماذج وحفظها (بدون `uosc`) |
 
-### تخصيص الاختصارات في <span dir="ltr">`input.conf`</span> (اختياري)
+<details>
+<summary><strong>تخصيص الاختصارات في <span dir="ltr">`input.conf`</span> وإظهار زر شريط <span dir="ltr">`uosc`</span> (اختياري)</strong></summary>
+
+<br>
 
 <div dir="ltr">
 
@@ -152,12 +160,20 @@ Ctrl+T script-binding llm_subtrans/open_menu
 
 </div>
 
-### إظهار زر الترجمة في شريط `uosc` (اختياري)
 إذا كنت تستخدم واجهة [`uosc`](https://github.com/tomasklaen/uosc)، أضف <span dir="ltr">`button:llm_subtrans`</span> داخل خيار <span dir="ltr">`controls=`</span> في ملف <span dir="ltr">`script-opts/uosc.conf`</span> ليظهر زر الترجمة مع شارة نسبة التقدم الحية (يعمل تلقائياً بغض النظر عن ترتيب تحميل السكربتات).
+
+</details>
 
 ---
 
-## 🛠️ جدول الإعدادات (<span dir="ltr">`script-opts/llm_subtrans.conf`</span>)
+## 🛠️ الإعدادات المتقدمة (<span dir="ltr">`script-opts/llm_subtrans.conf`</span>)
+
+تعمل الإضافة بإعدادات افتراضية مدروسة فور إضافة <span dir="ltr">`api_key`</span> فقط. لتخصيص النماذج أو اللغة أو صيغة الأنمي أو المسرد، افتح الجدول التالي:
+
+<details>
+<summary><strong>عرض جدول الإعدادات الكامل (20 خياراً)</strong></summary>
+
+<br>
 
 | الخيار | الافتراضي | الوصف |
 |---|---|---|
@@ -173,7 +189,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 | <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من بادئة المفتاح)* | رابط الخادم المتوافق مع OpenAI (لـ DeepSeek داخل `.conf` اضبط <span dir="ltr">`https://api.deepseek.com/v1`</span>؛ ولـ Ollama المحلي <span dir="ltr">`http://localhost:11434/v1`</span> بدون مفتاح) |
 | <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى (وبعد القفز) لسرعة ظهور أول الأسطر خلال ثوانٍ |
 | <span dir="ltr">`batch_size`</span> | <span dir="ltr">`120`</span> | عدد الأسطر في كل دفعة لاحقة |
-| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` |
+| <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` من الحوار (مع الحفاظ على لافتات الأنمي) |
 | <span dir="ltr">`polish_arabic`</span> | <span dir="ltr">`yes`</span> | تنعيم الترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) والشرطات، إزالة النقطة المفردة آخر السطر، وتقسيم الأسطر المفردة الطويلة لسطرين متوازنين |
 | <span dir="ltr">`save_next_to_video`</span> | <span dir="ltr">`yes`</span> | حفظ الترجمة بجانب الفيديو (يتحول لمجلد الكاش تلقائياً إذا كان مجلد الفيديو للقراءة فقط) |
 | <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الاستئناف والمسرد والنسخ الاحتياطية |
@@ -181,6 +197,8 @@ Ctrl+T script-binding llm_subtrans/open_menu
 | <span dir="ltr">`python_bin`</span> / <span dir="ltr">`ffmpeg_bin`</span> | *(اكتشاف تلقائي)* | تحديد مسار مخصّص لـ Python أو `ffmpeg` إن لزم |
 | <span dir="ltr">`skip_env_check`</span> | <span dir="ltr">`no`</span> | تخطي فحص Python المبدئي عند تحديد <span dir="ltr">`python_bin`</span> يدوياً |
 | <span dir="ltr">`debug_log`</span> | <span dir="ltr">`no`</span> | كتابة سجل تشخيصي مُنقّح بالكامل (شاملاً التتبعات <span dir="ltr">Tracebacks</span>) في <span dir="ltr">`subtrans.debug.log`</span> داخل مجلد الكاش |
+
+</details>
 
 ---
 
@@ -250,7 +268,10 @@ irm https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.p
 curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/install.sh | bash
 ```
 
-### Manual Installation (Optional)
+<details>
+<summary><strong>Manual Installation & Advanced API Key Options (Optional)</strong></summary>
+
+<br>
 
 1. Close `mpv`, download the latest release `.zip` from [Releases (Latest)](../../releases/latest) *(or copy `scripts/llm-subtrans/` from this repository)*.
 2. Extract it directly into your `mpv` configuration folder:
@@ -282,6 +303,8 @@ api_key=YOUR_GEMINI_API_KEY
 
 > **Safe alternatives without storing the key directly in `.conf`:** Export an OS environment variable in precedence order: `LLM_SUBTRANS_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, or `GROQ_API_KEY` — or point `api_key_file=/path/to/key.txt` to a local key file. *(Security note: Avoid passing raw key values directly on the `mpv` CLI via `--script-opts=llm_subtrans-api_key=...`, because `mpv` itself logs raw command-line arguments when `--log-file` is enabled; use `llm_subtrans.conf` or `api_key_file` instead.)*
 
+</details>
+
 ---
 
 ## ⌨️ Default Shortcuts
@@ -294,7 +317,10 @@ These shortcuts work out of the box with no `input.conf` edits required:
 | **`Alt+t`** | Toggle **dual subtitles** (translated primary below + source secondary above) |
 | **`Ctrl+Shift+t`** | Open interactive `uosc` menu (when `uosc` is installed) or cycle configured models and persist selection |
 
-### Custom Keybindings in `input.conf` (Optional)
+<details>
+<summary><strong>Custom Keybindings in <code>input.conf</code> & <code>uosc</code> Toolbar Button (Optional)</strong></summary>
+
+<br>
 
 ```ini
 Ctrl+t script-binding llm_subtrans/subtrans
@@ -305,12 +331,20 @@ Ctrl+T script-binding llm_subtrans/open_menu
 # Alt+m      script-binding llm_subtrans/cycle_model
 ```
 
-### Add a Toolbar Button in `uosc` (Optional)
 If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtrans` to `controls=` in `script-opts/uosc.conf` to show a live progress badge button (detected automatically regardless of script load order).
+
+</details>
 
 ---
 
 ## 🛠️ Configuration Options (`script-opts/llm_subtrans.conf`)
+
+Smart defaults work out of the box with just `api_key`. Expand below to customize models, target language, anime ASS output, or glossary behavior:
+
+<details>
+<summary><strong>View Full Configuration Table (20 options)</strong></summary>
+
+<br>
 
 | Option | Default | Description |
 |---|---|---|
@@ -326,7 +360,7 @@ If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtran
 | `base_url` | *(auto-detected from key prefix)* | OpenAI-compatible base URL (for DeepSeek keys in `.conf`, set `https://api.deepseek.com/v1`; for keyless local Ollama, `http://localhost:11434/v1`) |
 | `first_batch_size` | `20` | Initial (and post-seek) batch size so cues appear within seconds |
 | `batch_size` | `120` | Cue count per subsequent batch |
-| `strip_sdh` | `yes` | Remove `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues |
+| `strip_sdh` | `yes` | Remove `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues from dialogue (while preserving anime signs) |
 | `polish_arabic` | `yes` | Conservative Arabic polish: converts `?`, `,`, `;` adjacent to Arabic letters to `؟`, `،`, `؛`, normalizes dialogue dashes, trims lone trailing periods, and wraps overly long single-line dialogue into 2 balanced lines |
 | `save_next_to_video` | `yes` | Save translated `.srt` / `.ass` next to the video (falls back to `output_dir` when read-only) |
 | `output_dir` | `~~/cache/llm_subtrans_subtitles` | Cache directory for IPC progress, `.partial` checkpoints, glossaries, and `.bak` backups |
@@ -334,6 +368,8 @@ If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtran
 | `python_bin` / `ffmpeg_bin` | *(auto-detected)* | Custom path to Python/`uv` or `ffmpeg` if needed |
 | `skip_env_check` | `no` | Skip initial Python probing when `python_bin` is set explicitly |
 | `debug_log` | `no` | Write a fully sanitized diagnostic log (messages + tracebacks redacted) to `subtrans.debug.log` inside `output_dir` |
+
+</details>
 
 ---
 

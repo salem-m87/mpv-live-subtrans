@@ -100,7 +100,7 @@ class SubtitleParserAndSDHTests(unittest.TestCase):
         block = cue.to_srt_block(apply_rtl=True, strip_sdh=True)
         lines = block.splitlines()
         self.assertEqual(lines[0], "4")
-        self.assertTrue(lines[2].startswith("{\\an8}\u200f<i>مرحباً بك!</i>"))
+        self.assertEqual(lines[2], "{\\an8}\u202b\u200f<i>مرحباً بك!</i>\u202c")
 
 
 class NDJSONAndSecurityTests(unittest.TestCase):
@@ -968,7 +968,7 @@ class V200FeatureAndAuditTests(unittest.TestCase):
                 # Vector sign background box preserved intact
                 self.assertIn("m 0 0 l 200 0 200 60 0 60", rendered)
                 # Sign position & fade preserved on translated Arabic sign
-                self.assertIn("{\\pos(960,120)\\fad(150,150)}\u200fأكاديمية طوكيو", rendered)
+                self.assertIn("{\\pos(960,120)\\fad(150,150)}\u202b\u200fأكاديمية طوكيو\u202c", rendered)
                 # Italics restored to ASS {\i1}...{\i0}
                 self.assertIn("{\\i1}صباح الخير جميعاً!{\\i0}", rendered)
         finally:
@@ -1191,7 +1191,7 @@ class V200FeatureAndAuditTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"mpv E2E failed: {res.stderr}")
                 self.assertTrue(out_ass.is_file(), "Native .ar.ass output must be created by mpv!")
                 ass_out_txt = out_ass.read_text(encoding="utf-8-sig")
-                self.assertIn("{\\pos(960,120)}\u200fحوار أنمي مترجم 1", ass_out_txt)
+                self.assertIn("{\\pos(960,120)}\u202b\u200fحوار أنمي مترجم 1\u202c", ass_out_txt)
 
                 # Security verification: ZERO secret leak in both `mpv --log-file` and `subtrans.debug.log`!
                 mpv_log_txt = mpv_log.read_text(encoding="utf-8", errors="replace")
@@ -1534,8 +1534,8 @@ class V204BluRayAssEngineTests(unittest.TestCase):
         rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
         sign_out_lines = [ln for ln in rendered.splitlines() if ",Sign," in ln]
         self.assertEqual(len(sign_out_lines), 25)
-        self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_out_lines[0])
-        self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_out_lines[-1])
+        self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLE + subtrans.RLM + "السنة الثانية، الصف الثالث" + subtrans.PDF, sign_out_lines[0])
+        self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLE + subtrans.RLM + "السنة الثانية، الصف الثالث" + subtrans.PDF, sign_out_lines[-1])
         self.assertIn("انتظر!", rendered)
         self.assertIn("انتظري!", rendered)
 
@@ -1567,10 +1567,10 @@ class V204BluRayAssEngineTests(unittest.TestCase):
             2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["المنزل"]),
         }
         rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
-        self.assertIn(r"{\pos(640,80)\t(0,200,\fscx110)}" + subtrans.RLM + r"رمز {\c&H0000FF&} تنبيه", rendered)
+        self.assertIn(r"{\pos(640,80)\t(0,200,\fscx110)}" + subtrans.RLE + subtrans.RLM + r"رمز {\c&H0000FF&} تنبيه" + subtrans.PDF, rendered)
         self.assertNotIn("⟪M0⟫", rendered)
         self.assertNotIn("⟪M1⟫", rendered)
-        self.assertIn(r"{\pos(500,300)\c&H413A38&}" + subtrans.RLM + "المنزل", rendered)
+        self.assertIn(r"{\pos(500,300)\c&H413A38&}" + subtrans.RLE + subtrans.RLM + "المنزل" + subtrans.PDF, rendered)
 
     def test_libass_295_rtl_rlm_after_every_newline_and_literal_backslash_N(self) -> None:
         ass_src = (
@@ -1590,11 +1590,15 @@ class V204BluRayAssEngineTests(unittest.TestCase):
         rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
         expected_tail = (
             r"{\an8\pos(960,80)}"
+            + subtrans.RLE
             + subtrans.RLM
             + r"{\i1}السطر الأول!{\i0}"
+            + subtrans.PDF
             + r"\N"
+            + subtrans.RLE
             + subtrans.RLM
             + "السطر الثاني؟"
+            + subtrans.PDF
         )
         self.assertIn(expected_tail, rendered)
         self.assertNotIn(subtrans.RLM + subtrans.RLM, rendered)
@@ -1735,8 +1739,8 @@ class V204BluRayAssEngineTests(unittest.TestCase):
                 final_ass = out_ass.read_text(encoding="utf-8-sig")
                 sign_lines = [ln for ln in final_ass.splitlines() if ",Sign," in ln]
                 self.assertEqual(len(sign_lines), 25, "All 25 deduplicated sign frames must survive resume")
-                self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_lines[0])
-                self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLM + "السنة الثانية، الصف الثالث", sign_lines[-1])
+                self.assertIn(r"{\pos(980,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLE + subtrans.RLM + "السنة الثانية، الصف الثالث" + subtrans.PDF, sign_lines[0])
+                self.assertIn(r"{\pos(932,485)\frz-25\t(0,40,\fscx105)\b1}" + subtrans.RLE + subtrans.RLM + "السنة الثانية، الصف الثالث" + subtrans.PDF, sign_lines[-1])
                 self.assertIn("صباح الخير", final_ass)
                 self.assertIn("هيا بنا!", final_ass)
                 self.assertIn("أراك غداً", final_ass)
@@ -1750,6 +1754,120 @@ class V204BluRayAssEngineTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class V205AssAuditAndRtlTests(unittest.TestCase):
+    """Targeted regression tests for all v2.0.5 ASS edge-case fixes and RLE...PDF libass RTL punctuation."""
+
+    def test_bracketed_signs_preserved_under_strip_sdh_while_dialogue_sdh_dropped_1(self) -> None:
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\\pos(960,200)}[OPEN]",
+                "Dialogue: 0,0:00:03.00,0:00:05.00,Sign,,0,0,0,,(Closed)",
+                "Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,(Phone ringing)",
+                "Dialogue: 0,0:00:07.00,0:00:09.00,Default,,0,0,0,,♪ La la ♪",
+                "Dialogue: 0,0:00:09.00,0:00:11.00,Default,,0,0,0,,Hello there!",
+            ]
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        self.assertEqual([c.text_lines[0] for c in doc.cues], ["[OPEN]", "(Closed)", "Hello there!"])
+
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["[مفتوح]"]),
+            2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["(مغلق)"]),
+            3: subtrans.DialogueCue(3, doc.cues[2].time_line, ["مرحباً!"]),
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertIn("[مفتوح]", rendered)
+        self.assertIn("(مغلق)", rendered)
+        self.assertIn(subtrans.RLE + subtrans.RLM + "مرحباً!" + subtrans.PDF, rendered)
+
+    def test_single_digit_hex_alpha_op_slash_ed_and_menu_false_positive_2_4_5(self) -> None:
+        menu_words = ["OK", "ON", "NO", "IN", "UP", "GO", "TV", "CD", "PC", "ID", "VS", "EX", "HP", "MP", "LV", "XP"]
+        menu_lines = [
+            f"Dialogue: 0,0:01:{i:02d}.00,0:01:{i:02d}.80,Menu,,0,0,0,,{w}"
+            for i, w in enumerate(menu_words)
+        ]
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                # #2: Single-digit hex alpha `&H0&` restores visibility
+                r"Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\alpha&HFF&}Hidden {\alpha&H0&}Visible",
+                # #4: `OP/ED` with slash must be skipped just like OPR/EDR
+                "Dialogue: 0,0:00:04.00,0:00:06.00,OP/ED,,0,0,0,,Opening theme lyric",
+                # #5: Menu with 16 short 2-letter labels must NOT be skipped as per-letter karaoke
+                *menu_lines,
+            ]
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        cue_texts = [c.text_lines[0] for c in doc.cues]
+        self.assertTrue(any("Visible" in t for t in cue_texts), "Single-digit \\alpha&H0& line must remain translatable")
+        self.assertFalse(any("Opening theme lyric" in t for t in cue_texts), "OP/ED style must be passthrough")
+        self.assertEqual(sum(1 for w in menu_words if w in cue_texts), 16, "Short 2-letter Menu labels must not be false-positive skipped")
+
+    def test_literal_angle_brackets_unbalanced_tags_pbo_and_hybrid_drawing_3_6_7(self) -> None:
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                # #3: Literal `<Enter>` must survive extraction & render
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Press <Enter> to continue.",
+                # #6: Hybrid vector drawing icon + text must keep the drawing prefix in output
+                r"Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\pos(100,200)\p1}m 0 0 l 10 10{\p0}Hello after icon",
+                # #7: `\pbo-5` baseline offset must be kept in leading overrides
+                r"Dialogue: 0,0:00:07.00,0:00:09.00,Sign,,0,0,0,,{\pbo-5\fsp2\blur2}Offset sign",
+            ]
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        self.assertEqual(doc.cues[0].text_lines, ["Press <Enter> to continue."])
+        self.assertEqual(doc.cues[1].text_lines, ["Hello after icon"])
+        self.assertEqual(doc.cues[2].text_lines, ["Offset sign"])
+
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["اضغط <Enter> أو </b> للمتابعة"]),
+            2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["مرحباً بعد الأيقونة!"]),
+            3: subtrans.DialogueCue(3, doc.cues[2].time_line, ["لافتة مزاحة"]),
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertIn("<Enter>", rendered)
+        self.assertNotIn(r"{\b0}", rendered, "Unbalanced lone </b> must never become ASS {\\b0}")
+        self.assertIn(r"{\pos(100,200)\p1}m 0 0 l 10 10{\p0}" + subtrans.RLE + subtrans.RLM + "مرحباً بعد الأيقونة!" + subtrans.PDF, rendered)
+        self.assertIn(r"{\pbo-5\fsp2\blur2}", rendered)
+
+    def test_short_default_dialogue_not_deduplicated_and_rle_pdf_punctuation_9(self) -> None:
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                "Dialogue: 0,0:00:01.00,0:00:01.10,Default,,0,0,0,,Wait.",
+                "Dialogue: 0,0:00:06.00,0:00:06.10,Default,,0,0,0,,Wait.",
+                "Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,No! It's my fault!",
+            ]
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        # Short 100ms Default lines MUST NOT be deduplicated (#9)
+        self.assertEqual(len(doc.cues), 3)
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["انتظر."]),
+            2: subtrans.DialogueCue(2, doc.cues[1].time_line, ["انتظري."]),
+            3: subtrans.DialogueCue(3, doc.cues[2].time_line, ["لا! بل خطئي أنا!"]),
+        }
+        rendered = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertIn(subtrans.RLE + subtrans.RLM + "لا! بل خطئي أنا!" + subtrans.PDF, rendered)
+        # normalized_plain_text must ignore RLE/PDF/RLM for clean Smart Resume matching
+        c_wrapped = subtrans.DialogueCue(3, doc.cues[2].time_line, [subtrans.RLE + subtrans.RLM + "لا! بل خطئي أنا!" + subtrans.PDF])
+        self.assertEqual(c_wrapped.normalized_plain_text(), "لا! بل خطئي أنا!")
 
 
 if __name__ == "__main__":

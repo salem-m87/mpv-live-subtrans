@@ -50,7 +50,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -160,6 +160,9 @@ HTTP_SUB_TIMEOUT_SECS = 20
 FFMPEG_ONLY_SUB_EXTS = (".sub", ".smi", ".sami", ".ttml", ".dfxp")
 
 RLM = "\u200f"
+RLE = "\u202b"
+PDF = "\u202c"
+BIDI_CONTROL_CHARS = "\u200f\u200e\u202a\u202b\u202c"
 RTL_CHAR_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 ARABIC_END_CHAR_CLASS = r"\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF"
@@ -173,21 +176,19 @@ ASS_P_SCALE_TOKEN_RE = re.compile(r"^\\p(\d+)$", re.IGNORECASE)
 ASS_EFFECT_SKIP_RE = re.compile(r"\b(?:fx|karaoke|kara|template|code|effector)\b", re.IGNORECASE)
 ASS_KARAOKE_TAG_RE = re.compile(r"^\\(?:k[fo]?|kt)\d+", re.IGNORECASE)
 ASS_KARAOKE_STYLE_RE = re.compile(
-    r"(?:^|[\s_\-\.])(?:op|ed|opr|ope|opl|edr|ede|edl|romaji|kanji|kara|karaoke|furigana|lyrics?|song|opening|ending)(?:$|[\s_\-\.\d])",
+    r"(?:^|[\s_\-\.\/])(?:op|ed|opr|ope|opl|edr|ede|edl|romaji|kanji|kara|karaoke|furigana|lyrics?|song|opening|ending)(?:$|[\s_\-\.\/\d])",
     re.IGNORECASE,
 )
-ASS_DIALOGUE_STYLE_RE = re.compile(r"(?:^|[\s_\-\.])(?:default|main|dialog(?:ue)?|speech|sub(?:title)?)(?:$|[\s_\-\.\d])", re.IGNORECASE)
-ASS_ALPHA_FF_RE = re.compile(r"^\\alpha&H0*FF&?$", re.IGNORECASE)
-ASS_ALPHA_VISIBLE_RE = re.compile(r"^\\alpha&H0*[0-9A-E][0-9A-F]&?$", re.IGNORECASE)
-ASS_1A_FF_RE = re.compile(r"^\\1a&H0*FF&?$", re.IGNORECASE)
-ASS_1A_VISIBLE_RE = re.compile(r"^\\1a&H0*[0-9A-E][0-9A-F]&?$", re.IGNORECASE)
-ASS_3A_FF_RE = re.compile(r"^\\3a&H0*FF&?$", re.IGNORECASE)
+ASS_DIALOGUE_STYLE_RE = re.compile(r"(?:^|[\s_\-\.\/])(?:default|main|dialog(?:ue)?|speech|sub(?:title)?)(?:$|[\s_\-\.\/\d])", re.IGNORECASE)
+ASS_ALPHA_VALUE_RE = re.compile(r"^\\alpha&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
+ASS_1A_VALUE_RE = re.compile(r"^\\1a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
+ASS_3A_VALUE_RE = re.compile(r"^\\3a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_BORD_ZERO_RE = re.compile(r"^\\[xy]?bord0(?:\.0+)?$", re.IGNORECASE)
 ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
 )
 ASS_KEEP_OVERRIDE_TOKEN_RE = re.compile(
-    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|t\(|i?clip\(|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
+    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|t\(|i?clip\(|pbo[\d.-]+|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
     r"fr[xyz]?[\d.-]+|fa[xy][\d.-]+|[xy]?bord[\d.]+|[xy]?shad[\d.-]+|be[\d.]+|blur[\d.]+|"
     r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|q[0-3]|fe\d+|r(?:[^\\]*)?|b[01]|i[01]|u[01]|s[01])",
     re.IGNORECASE,
@@ -202,8 +203,14 @@ ASS_MASK_DELIMITERS: Tuple[Tuple[str, str], ...] = (
 )
 ASS_MASK_ANY_RE = re.compile(r"(?:⟦M\d+⟧|⟪M\d+⟫|⟨M\d+⟩|⦇M\d+⦈|§M\d+§)")
 FONT_TAG_RE = re.compile(r"</?font[^>]*>", re.IGNORECASE)
-HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
-TAG_SPLIT_RE = re.compile(r"(</?[a-zA-Z][^>]*>|\{[^}]*\}|⟦M\d+⟧|⟪M\d+⟫|⟨M\d+⟩|⦇M\d+⦈|§M\d+§)")
+HTML_TAG_RE = re.compile(
+    r"</?(?:i|b|u|s|font|span|ruby|rt|rp|br|sub|sup|em|strong)(?:\s[^>]*)?/?>",
+    re.IGNORECASE,
+)
+TAG_SPLIT_RE = re.compile(
+    r"(</?(?:i|b|u|s|font|span|ruby|rt|rp|br|sub|sup|em|strong)(?:\s[^>]*)?/?>|\{[^}]*\}|⟦M\d+⟧|⟪M\d+⟫|⟨M\d+⟩|⦇M\d+⦈|§M\d+§)",
+    re.IGNORECASE,
+)
 CODE_FENCE_RE = re.compile(r"^\s*```.*$")
 
 SDH_SQUARE_RE = re.compile(r"\[[^\]]*\]", re.DOTALL)
@@ -764,8 +771,9 @@ def is_ass_vector_drawing(lines: List[str]) -> bool:
 
 
 def _visible_cue_text_len(line: str) -> int:
-    plain = HTML_TAG_RE.sub("", ASS_TAG_RE.sub("", line))
-    plain = plain.replace("\u200f", "").replace("\u200e", "")
+    plain = HTML_TAG_RE.sub("", ASS_ALL_BRACE_RE.sub("", line))
+    for ch in BIDI_CONTROL_CHARS:
+        plain = plain.replace(ch, "")
     return len(plain.strip())
 
 
@@ -885,16 +893,24 @@ def strip_inline_sdh_artifacts(lines: List[str]) -> List[str]:
     return cleaned or lines
 
 
+def wrap_rtl_subtitle_line(cleaned: str) -> str:
+    """Wraps an RTL subtitle line in RLE+RLM...PDF so libass keeps trailing punctuation (! . ? ...) on the left."""
+    stripped = cleaned.strip().strip(BIDI_CONTROL_CHARS)
+    if not stripped:
+        return ""
+    if RTL_CHAR_RE.search(stripped):
+        return RLE + RLM + stripped + PDF
+    return stripped
+
+
 def format_rtl_aware_lines(lines: List[str], pos_tag: str = "", strip_sdh: bool = True) -> List[str]:
     if strip_sdh:
         lines = strip_inline_sdh_artifacts(lines)
     out: List[str] = []
     for idx, ln in enumerate(lines):
-        cleaned = ln.strip().lstrip("\u200f\u200e")
+        cleaned = wrap_rtl_subtitle_line(ln)
         if not cleaned:
             continue
-        if RTL_CHAR_RE.search(cleaned):
-            cleaned = RLM + cleaned
         if idx == 0 and pos_tag and not cleaned.startswith(pos_tag):
             cleaned = pos_tag + cleaned
         out.append(cleaned)
@@ -996,8 +1012,9 @@ class DialogueCue:
         return any(ch.isalpha() for ch in plain)
 
     def normalized_plain_text(self) -> str:
-        plain = HTML_TAG_RE.sub("", ASS_TAG_RE.sub("", FONT_TAG_RE.sub("", " ".join(self.text_lines))))
-        plain = plain.replace("\u200f", "").replace("\u200e", "")
+        plain = HTML_TAG_RE.sub("", ASS_ALL_BRACE_RE.sub("", FONT_TAG_RE.sub("", " ".join(self.text_lines))))
+        for ch in BIDI_CONTROL_CHARS:
+            plain = plain.replace(ch, "")
         return re.sub(r"\s+", " ", plain).strip().lower()
 
     def cleaned_for_llm(self) -> "DialogueCue":
@@ -1166,8 +1183,7 @@ def split_ass_override_tokens(block_inner: str) -> List[str]:
 
 def iter_ass_segments(raw_text: str) -> List[Tuple[str, str, int]]:
     """
-    Scans raw ASS event text sequentially (inspired by pysubs2/ass_tag_parser) into
-    `(kind, content, drawing_scale)` tuples:
+    Scans raw ASS event text sequentially into `(kind, content, drawing_scale)` tuples:
       - `kind == "tags"`: `{...}` override block containing at least one `\\` tag.
       - `kind == "comment"`: `{...}` brace block with no `\\` tag (invisible ASS comment
         such as `{=0}` or `{Kara Effector 3.6 legacy:...}`).
@@ -1227,6 +1243,7 @@ def is_ass_transparent_only(segments: List[Tuple[str, str, int]]) -> bool:
     """
     Detects lines rendered completely invisible via `\\alpha&HFF&` (without `\\t(...)` fade-in)
     or invisible fill+outline (`\\1a&HFF&` with `\\3a&HFF&` or `\\bord0` and no `\\t(...)`).
+    Evaluates hex alpha numerically so single-digit forms like `\\alpha&H0&` are handled accurately.
     """
     has_transform = False
     alpha_invisible = False
@@ -1239,15 +1256,20 @@ def is_ass_transparent_only(segments: List[Tuple[str, str, int]]) -> bool:
             low = tok.lower()
             if low.startswith("\\t("):
                 has_transform = True
-            elif ASS_ALPHA_FF_RE.match(tok):
-                alpha_invisible = True
-            elif ASS_ALPHA_VISIBLE_RE.match(tok):
-                alpha_invisible = False
-            elif ASS_1A_FF_RE.match(tok):
-                fill_invisible = True
-            elif ASS_1A_VISIBLE_RE.match(tok):
-                fill_invisible = False
-            elif ASS_3A_FF_RE.match(tok) or ASS_BORD_ZERO_RE.match(tok):
+                continue
+            m_a = ASS_ALPHA_VALUE_RE.match(tok)
+            if m_a:
+                alpha_invisible = int(m_a.group(1), 16) >= 0xFF
+                continue
+            m_1a = ASS_1A_VALUE_RE.match(tok)
+            if m_1a:
+                fill_invisible = int(m_1a.group(1), 16) >= 0xFF
+                continue
+            m_3a = ASS_3A_VALUE_RE.match(tok)
+            if m_3a:
+                outline_invisible = int(m_3a.group(1), 16) >= 0xFF
+                continue
+            if ASS_BORD_ZERO_RE.match(tok):
                 outline_invisible = True
     if has_transform:
         return False
@@ -1307,13 +1329,33 @@ def extract_ass_translatable_body(
       4. `pos_tag`: `{\\anN}` tag if present.
     """
     segments = iter_ass_segments(raw_text)
+    leading_parts: List[str] = []
     leading_tokens: List[str] = []
     body_start_idx = len(segments)
+    saw_leading_drawing = False
     for idx, (kind, content, scale) in enumerate(segments):
         if kind == "comment":
             continue
         if kind == "tags":
             tokens = split_ass_override_tokens(content[1:-1])
+            has_p_toggle = any(ASS_P_SCALE_TOKEN_RE.match(t) for t in tokens)
+            if has_p_toggle:
+                if leading_tokens:
+                    leading_parts.append("{" + "".join(leading_tokens) + "}")
+                    leading_tokens = []
+                # Keep `{\pos(...)\p1}` or `{\p0}` verbatim when a hybrid icon precedes normal text
+                kept_p_block: List[str] = []
+                for tok in tokens:
+                    if ASS_KARAOKE_TAG_RE.match(tok):
+                        continue
+                    if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
+                        kept_p_block.append(tok)
+                if kept_p_block:
+                    leading_parts.append("{" + "".join(kept_p_block) + "}")
+                if scale > 0:
+                    saw_leading_drawing = True
+                continue
+
             inline_leading: List[str] = []
             for tok in tokens:
                 if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
@@ -1322,7 +1364,6 @@ def extract_ass_translatable_body(
                 if low_t in ("\\i1", "\\i0"):
                     inline_leading.append(tok)
                 elif re.match(r"^\\[bus][01]$", low_t):
-                    # Keep whole-line leading `\b1`/`\u1`/`\s1` in leading_tags unless closed mid-line
                     has_closing = any(
                         (k2 == "tags" and f"\\{low_t[1]}0" in c2.lower())
                         for k2, c2, _ in segments[idx + 1 :]
@@ -1339,13 +1380,22 @@ def extract_ass_translatable_body(
             continue
         if kind == "text":
             if scale > 0:
+                if leading_tokens:
+                    leading_parts.append("{" + "".join(leading_tokens) + "}")
+                    leading_tokens = []
+                leading_parts.append(content)
+                saw_leading_drawing = True
                 continue
             if not content.strip():
                 continue
             body_start_idx = idx
             break
 
-    leading_tags = ("{" + "".join(leading_tokens) + "}") if leading_tokens else ""
+    if leading_tokens:
+        leading_parts.append("{" + "".join(leading_tokens) + "}")
+    if saw_leading_drawing and (not leading_parts or not re.search(r"\\p0(?![0-9])", leading_parts[-1], re.IGNORECASE)):
+        leading_parts.append(r"{\p0}")
+    leading_tags = "".join(leading_parts)
     pos_m = POS_TAG_RE.search(raw_text)
     pos_tag = pos_m.group(0) if pos_m else ""
 
@@ -1456,6 +1506,7 @@ class AssEventSlot:
     raw_line: str
     cue_seq: Optional[int] = None
     mid_tags: Dict[str, str] = field(default_factory=dict)
+    is_sign: bool = False
 
 
 @dataclass
@@ -1616,8 +1667,15 @@ class AssDocument:
                 parsed_candidates.append(None)
                 continue
 
+            style_low = style_val.lower()
+            is_dialog_style = (style_low == "") or bool(ASS_DIALOGUE_STYLE_RE.search(style_low))
+            has_explicit_sign_pos = bool(ASS_POS_OR_MOVE_RE.search(leading_tags)) or bool(
+                re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE)
+            )
+            apply_sdh_here = strip_sdh and is_dialog_style and not has_explicit_sign_pos
+
             temp_cue = DialogueCue(seq=1, time_line=srt_tl, text_lines=text_lines, pos_tag=pos_tag)
-            if strip_sdh:
+            if apply_sdh_here:
                 cleaned = clean_cue_pure_dialogue(temp_cue)
                 if cleaned is None:
                     parsed_candidates.append(("", [], {}, "", "__drop__"))
@@ -1628,7 +1686,6 @@ class AssDocument:
                 final_lines = text_lines
                 final_pos = pos_tag
 
-            style_low = style_val.lower()
             visible_plain = ASS_MASK_ANY_RE.sub("", HTML_TAG_RE.sub("", " ".join(final_lines)))
             visible_alnum = re.sub(r"[\W_]+", "", visible_plain)
             style_char_lens.setdefault(style_low, []).append(len(visible_alnum))
@@ -1638,6 +1695,7 @@ class AssDocument:
             parsed_candidates.append((leading_tags, final_lines, mid_tags, final_pos, style_low))
 
         # Layer 5: Statistical per-letter / syllable karaoke detector for arbitrarily named styles
+        # Tightened to require mostly 1-char fragments (avoiding false positives on short 2-letter Menu labels like OK/ON/NO/GO).
         fragmented_styles: Set[str] = set()
         for st_low, lengths in style_char_lens.items():
             if len(lengths) < 15:
@@ -1647,9 +1705,10 @@ class AssDocument:
             cjk_ratio = style_has_cjk.get(st_low, 0) / float(len(lengths))
             if cjk_ratio >= 0.3:
                 continue
+            single_char_ratio = sum(1 for ln_len in lengths if ln_len <= 1) / float(len(lengths))
             short_ratio = sum(1 for ln_len in lengths if ln_len <= 2) / float(len(lengths))
             avg_len = sum(lengths) / float(len(lengths))
-            if short_ratio >= 0.70 or avg_len <= 2.2:
+            if single_char_ratio >= 0.65 or (short_ratio >= 0.85 and avg_len <= 1.5):
                 fragmented_styles.add(st_low)
 
         slots: List[AssEventSlot] = []
@@ -1694,12 +1753,11 @@ class AssDocument:
                 continue
 
             is_dialog_style = (style_low == "") or bool(ASS_DIALOGUE_STYLE_RE.search(style_low))
-            is_sign_candidate = (
-                bool(ASS_POS_OR_MOVE_RE.search(leading_tags))
-                or bool(re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE))
-                or (end_ms - start_ms <= 200)
-                or (not is_dialog_style)
+            has_explicit_sign_pos = bool(ASS_POS_OR_MOVE_RE.search(leading_tags)) or bool(
+                re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE)
             )
+            # Only deduplicate actual signs/typesets (never normal spoken Default lines just because they are short)
+            is_sign_candidate = has_explicit_sign_pos or (not is_dialog_style)
 
             reused_seq: Optional[int] = None
             if is_sign_candidate:
@@ -1721,6 +1779,7 @@ class AssDocument:
                         raw_line=full_raw_line,
                         cue_seq=reused_seq,
                         mid_tags=mid_tags,
+                        is_sign=is_sign_candidate,
                     )
                 )
                 continue
@@ -1742,6 +1801,7 @@ class AssDocument:
                     raw_line=full_raw_line,
                     cue_seq=next_seq,
                     mid_tags=mid_tags,
+                    is_sign=is_sign_candidate,
                 )
             )
 
@@ -1845,7 +1905,7 @@ class AssDocument:
                     if s:
                         raw_expanded.append(s)
 
-            lines = strip_inline_sdh_artifacts(raw_expanded) if strip_sdh else list(raw_expanded)
+            lines = strip_inline_sdh_artifacts(raw_expanded) if (strip_sdh and not slot.is_sign) else list(raw_expanded)
             lines = balance_unclosed_italic_tags(lines)
             has_explicit_pos = bool(ASS_POS_OR_MOVE_RE.search(slot.leading_tags))
             if polish_arabic:
@@ -1853,29 +1913,28 @@ class AssDocument:
 
             rendered_lines: List[str] = []
             for raw_ln in lines:
-                cleaned = ASS_ALL_BRACE_RE.sub("", raw_ln).strip().lstrip("\u200f\u200e")
+                cleaned = ASS_ALL_BRACE_RE.sub("", raw_ln).strip().strip(BIDI_CONTROL_CHARS)
                 if not cleaned:
                     continue
+                # Convert balanced formatting tags to ASS overrides (supporting multi-line `<i>...</i>`
+                # balanced across the cue, while preventing stray unclosed `<b>`/`</b>` or `<Enter>` corruption).
                 cleaned = re.sub(r"<i>", r"{\\i1}", cleaned, flags=re.IGNORECASE)
                 cleaned = re.sub(r"</i>", r"{\\i0}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"<b>", r"{\\b1}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"</b>", r"{\\b0}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"<u>", r"{\\u1}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"</u>", r"{\\u0}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"<s>", r"{\\s1}", cleaned, flags=re.IGNORECASE)
-                cleaned = re.sub(r"</s>", r"{\\s0}", cleaned, flags=re.IGNORECASE)
+                cleaned = re.sub(r"<b>(.*?)</b>", r"{\\b1}\1{\\b0}", cleaned, flags=re.IGNORECASE | re.DOTALL)
+                cleaned = re.sub(r"<u>(.*?)</u>", r"{\\u1}\1{\\u0}", cleaned, flags=re.IGNORECASE | re.DOTALL)
+                cleaned = re.sub(r"<s>(.*?)</s>", r"{\\s1}\1{\\s0}", cleaned, flags=re.IGNORECASE | re.DOTALL)
                 cleaned = HTML_TAG_RE.sub("", cleaned)
 
                 if slot.mid_tags:
                     for placeholder, orig_tag in slot.mid_tags.items():
                         if placeholder in cleaned:
                             cleaned = cleaned.replace(placeholder, orig_tag, 1)
-                cleaned = ASS_MASK_ANY_RE.sub("", cleaned).strip().lstrip("\u200f\u200e")
+                cleaned = ASS_MASK_ANY_RE.sub("", cleaned).strip().strip(BIDI_CONTROL_CHARS)
                 if not cleaned:
                     continue
 
-                if apply_rtl and RTL_CHAR_RE.search(cleaned):
-                    cleaned = RLM + cleaned
+                if apply_rtl:
+                    cleaned = wrap_rtl_subtitle_line(cleaned)
                 rendered_lines.append(cleaned)
 
             if not rendered_lines:
