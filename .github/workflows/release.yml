@@ -12,9 +12,9 @@ jobs:
   package-and-upload:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install Lua, LuaJIT, mpv & ffmpeg
@@ -44,12 +44,12 @@ jobs:
           luajit tests/test_main_lua.lua
           python -m py_compile scripts/llm-subtrans/subtrans.py tests/test_subtrans.py
           python -m unittest discover -s tests -v
-      - name: Build clean release archive (with MIT LICENSE)
+      - name: Build clean release archive (with MIT LICENSE & SHA-256 checksum)
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           python - <<'PY'
-          import os, pathlib, zipfile
+          import hashlib, os, pathlib, zipfile
           tag = os.environ["TAG_NAME"]
           dist = pathlib.Path("dist")
           dist.mkdir(exist_ok=True)
@@ -65,10 +65,15 @@ jobs:
                   zf.write(src, arc)
           with zipfile.ZipFile(zip_path, "r") as zf:
               assert zf.testzip() is None
-          print("Built:", zip_path, zip_path.stat().st_size, "bytes")
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          sha_path = dist / f"mpv-live-subtrans-{tag}.zip.sha256"
+          sha_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
+          print("Built:", zip_path, zip_path.stat().st_size, "bytes | sha256:", digest)
           PY
       - name: Attach release archive to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          files: dist/mpv-live-subtrans-${{ github.ref_name }}.zip
+          files: |
+            dist/mpv-live-subtrans-${{ github.ref_name }}.zip
+            dist/mpv-live-subtrans-${{ github.ref_name }}.zip.sha256
           fail_on_unmatched_files: true

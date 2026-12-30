@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.0.5"
+local VERSION = "2.1.0"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -168,11 +168,14 @@ end
 local IS_WINDOWS = detect_is_windows()
 
 local running = false
+local cancelling = false
 local active_run_id = 0
 local py_handle = nil
 local active_timer = nil
 local active_ipc_path = nil
+local active_key_file_path = nil
 local uosc_available = false
+local uosc_menu_open = false
 local last_pct_str = ""
 local live_status_detail = ""
 local source_sub_sid = nil
@@ -236,15 +239,32 @@ local function file_url_to_local_path(url)
         return url
     end
     local rest = url:sub(8)
-    if IS_WINDOWS then
-        rest = rest:gsub("^/+([A-Za-z]:)", "%1")
-        rest = rest:gsub("/", "\\")
-    elseif not rest:match("^/") then
-        rest = "/" .. rest
-    end
     rest = rest:gsub("%%(%x%x)", function(hex)
         return string.char(tonumber(hex, 16))
     end)
+    if IS_WINDOWS then
+        -- Handle `file://localhost/C:/...`, `file:///C:/...`, and UNC `file://server/share/...`
+        local local_host_rest = rest:match("^[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt](/.*)$")
+        if local_host_rest then
+            rest = local_host_rest
+        end
+        if rest:match("^/+[A-Za-z]:") then
+            rest = rest:gsub("^/+([A-Za-z]:)", "%1")
+            rest = rest:gsub("/", "\\")
+        elseif not rest:match("^/") and rest:match("^[^/\\]+/") then
+            -- UNC path: `file://server/share/video.mkv` -> `\\server\share\video.mkv`
+            rest = "\\\\" .. rest:gsub("/", "\\")
+        else
+            rest = rest:gsub("/", "\\")
+        end
+    else
+        local local_host_rest = rest:match("^[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt](/.*)$")
+        if local_host_rest then
+            rest = local_host_rest
+        elseif not rest:match("^/") then
+            rest = "/" .. rest
+        end
+    end
     return rest
 end
 
@@ -286,16 +306,39 @@ local function ensure_directory(dir_path)
     if not dir_path or dir_path == "" or dir_exists(dir_path) then
         return true
     end
-    local args
     if IS_WINDOWS then
         local win_dir = dir_path:gsub("/", "\\")
-        args = { "cmd", "/d", "/c", "mkdir", win_dir }
-    else
-        args = { "mkdir", "-p", dir_path }
+        -- PowerShell single-quoted literal avoids `cmd.exe` `%VAR%`, `^`, and `&` expansion hazards (L4)
+        local ps_escaped = win_dir:gsub("'", "''")
+        mp.command_native({
+            name = "subprocess",
+            args = {
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Directory -Force -LiteralPath '" .. ps_escaped .. "' | Out-Null",
+            },
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+        })
+        if dir_exists(dir_path) then
+            return true
+        end
+        -- Fast fallback when PowerShell is unavailable (e.g. stripped environments)
+        mp.command_native({
+            name = "subprocess",
+            args = { "cmd", "/d", "/c", "mkdir", win_dir },
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+        })
+        return dir_exists(dir_path)
     end
     mp.command_native({
         name = "subprocess",
-        args = args,
+        args = { "mkdir", "-p", dir_path },
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
@@ -574,10 +617,34 @@ local function persist_conf_key(key_name, new_val)
     end
 
     local updated = table.concat(lines, eol) .. eol
-    local out = io.open(conf_path, "wb")
-    if out then
-        out:write(updated)
-        out:close()
+    local tmp_path = conf_path .. ".tmp"
+    local bak_path = conf_path .. ".bak"
+    local out = io.open(tmp_path, "wb")
+    if not out then
+        return
+    end
+    local ok_write = out:write(updated)
+    out:close()
+    if not ok_write then
+        os.remove(tmp_path)
+        return
+    end
+
+    -- Atomic swap (POSIX `os.rename` overwrites directly; Windows swaps via `.bak` safely)
+    if os.rename(tmp_path, conf_path) then
+        return
+    end
+    os.remove(bak_path)
+    local backed_up = file_exists(conf_path) and os.rename(conf_path, bak_path)
+    if os.rename(tmp_path, conf_path) then
+        if backed_up then
+            os.remove(bak_path)
+        end
+    else
+        if backed_up then
+            os.rename(bak_path, conf_path)
+        end
+        os.remove(tmp_path)
     end
 end
 
@@ -709,6 +776,57 @@ local function build_python_candidates()
         end
     end
     return list
+end
+
+local function prewarm_python_probe()
+    if cached_python_exec ~= nil or options.skip_env_check then
+        return
+    end
+    local cur_opt = trim(options.python_bin)
+    local cands = build_python_candidates()
+    local first_cand = cands[1]
+    if not first_cand or first_cand == "" then
+        return
+    end
+    local low = first_cand:lower()
+    if low == "uv" or low:match("[/\\]uv$") or low:match("[/\\]uv%.exe$") then
+        mp.command_native_async({
+            name = "subprocess",
+            args = { first_cand, "--version" },
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+        }, function(ok, ret)
+            if ok and ret and ret.status == 0 and (ret.stdout or ""):match("^uv ") then
+                if cached_python_exec == nil and trim(options.python_bin) == cur_opt then
+                    cached_python_exec = { first_cand, "run", "--no-project" }
+                    cached_python_bin_opt = cur_opt
+                end
+            end
+        end)
+        return
+    end
+    local probe_code = "import sys; assert sys.version_info >= (3, 8); print(sys.executable)"
+    mp.command_native_async({
+        name = "subprocess",
+        args = { first_cand, "-c", probe_code },
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(ok, ret)
+        if not ok or not ret or ret.status ~= 0 then
+            return
+        end
+        if cached_python_exec == nil and trim(options.python_bin) == cur_opt then
+            local real_exe = trim((ret.stdout or ""):match("([^\r\n]+)") or "")
+            if real_exe ~= "" and file_exists(real_exe) then
+                cached_python_exec = { real_exe, "-u" }
+            else
+                cached_python_exec = { first_cand, "-u" }
+            end
+            cached_python_bin_opt = cur_opt
+        end
+    end)
 end
 
 local function get_python_exec_args()
@@ -959,7 +1077,7 @@ local function resolve_effective_output_format(sub_track)
     return "srt"
 end
 
-local function compute_target_paths(sub_track, run_id)
+local function compute_target_paths(sub_track, run_id, for_write)
     local cache_dir = mp.command_native({ "expand-path", options.output_dir })
     local base_no_ext = mp.get_property("filename/no-ext") or "translated"
     local safe_base = base_no_ext:gsub('[<>:"/\\|?*]', "_")
@@ -976,16 +1094,22 @@ local function compute_target_paths(sub_track, run_id)
     local resolved_video = resolve_local_path(raw_video_path)
     local path_hash = short_hash(normalize_path_for_compare(resolved_video ~= "" and resolved_video or base_no_ext))
 
-    local cache_stem = "." .. safe_base .. "." .. path_hash
+    -- Short ASCII cache stems prevent Windows MAX_PATH (260-char) overflows and Unicode path issues (M7)
     local run_tag = run_id and (".run_" .. tostring(run_id)) or ""
-    local ipc_path = utils.join_path(cache_dir, cache_stem .. run_tag .. ".progress")
-    local partial_path = utils.join_path(cache_dir, cache_stem .. "." .. out_fmt .. ".partial")
+    local ipc_path = utils.join_path(cache_dir, "subtrans_" .. path_hash .. run_tag .. ".progress")
+    local partial_path = utils.join_path(cache_dir, "subtrans_" .. path_hash .. "." .. out_fmt .. ".partial")
+    -- Backwards-compatible lookup for legacy v2.0.x `.safe_base.hash.<fmt>.partial` checkpoints
+    local legacy_v2_partial = utils.join_path(cache_dir, "." .. safe_base .. "." .. path_hash .. "." .. out_fmt .. ".partial")
+    if not file_exists(partial_path) and file_exists(legacy_v2_partial) then
+        partial_path = legacy_v2_partial
+    end
 
     local out_path
     if options.save_next_to_video and resolved_video ~= "" and not is_url(resolved_video) then
         local dir, _ = utils.split_path(resolved_video)
         local candidate_out = utils.join_path(dir, base_no_ext .. ext_suffix)
-        if file_exists(candidate_out) or is_dir_writable(dir) then
+        -- For write operations (translating/retranslating), require writable dir so read-only folders never crash (H5)
+        if is_dir_writable(dir) or ((not for_write) and file_exists(candidate_out)) then
             out_path = candidate_out
         else
             msg.warn("Video directory is read-only; saving translated subtitle in cache:", cache_dir)
@@ -999,11 +1123,15 @@ local function compute_target_paths(sub_track, run_id)
     if sub_track == nil and trim(options.output_format):lower() == "auto" and not file_exists(out_path) then
         local alt_fmt = (out_fmt == "srt") and "ass" or "srt"
         local alt_suffix = "." .. lang_code .. "." .. alt_fmt
-        local alt_partial = utils.join_path(cache_dir, cache_stem .. "." .. alt_fmt .. ".partial")
+        local alt_partial = utils.join_path(cache_dir, "subtrans_" .. path_hash .. "." .. alt_fmt .. ".partial")
+        local alt_legacy_v2 = utils.join_path(cache_dir, "." .. safe_base .. "." .. path_hash .. "." .. alt_fmt .. ".partial")
+        if not file_exists(alt_partial) and file_exists(alt_legacy_v2) then
+            alt_partial = alt_legacy_v2
+        end
         if options.save_next_to_video and resolved_video ~= "" and not is_url(resolved_video) then
             local dir, _ = utils.split_path(resolved_video)
             local alt_candidate = utils.join_path(dir, base_no_ext .. alt_suffix)
-            if file_exists(alt_candidate) then
+            if file_exists(alt_candidate) and ((not for_write) or is_dir_writable(dir)) then
                 return alt_candidate, ipc_path, alt_partial, alt_fmt
             end
         end
@@ -1038,17 +1166,34 @@ end
 
 local function write_seek_signal(ipc_path, pos_ms)
     if not ipc_path or ipc_path == "" then return end
+    local payload = tostring(math.max(0, math.floor(pos_ms or 0)))
     local tmp = ipc_path .. ".seek.tmp"
     local dst = ipc_path .. ".seek"
     local f = io.open(tmp, "wb")
-    if not f then return end
-    f:write(tostring(math.max(0, math.floor(pos_ms or 0))))
-    f:close()
-    os.remove(dst)
-    os.rename(tmp, dst)
+    if f then
+        f:write(payload)
+        f:close()
+        -- POSIX atomic overwrite first; on Windows replace safely without silently dropping seeks (H6)
+        if os.rename(tmp, dst) then
+            return
+        end
+        os.remove(dst)
+        if os.rename(tmp, dst) then
+            return
+        end
+        os.remove(tmp)
+    end
+    local direct = io.open(dst, "wb")
+    if direct then
+        direct:write(payload)
+        direct:close()
+    end
 end
 
-local function cleanup_ipc_files(ipc_path)
+local function cleanup_ipc_files(ipc_path, key_file_path)
+    if key_file_path and key_file_path ~= "" then
+        os.remove(key_file_path)
+    end
     if not ipc_path or ipc_path == "" then return end
     os.remove(ipc_path)
     os.remove(ipc_path .. ".tmp")
@@ -1140,6 +1285,11 @@ end
 
 local function cancel_active_translation()
     if not running then return end
+    if cancelling then
+        osd_ar("جاري إيقاف البث...", 1.5)
+        return
+    end
+    cancelling = true
     if active_timer ~= nil then
         active_timer:kill()
         active_timer = nil
@@ -1177,9 +1327,18 @@ local function llm_subtrans_translate(opts_override)
     local video_url = resolve_local_path(raw_video_path)
     local pre_track = select_source_sub_track(opts_override.preferred_sid)
     local pre_out_path, _, pre_partial_path = compute_target_paths(pre_track, nil)
-    -- Also check legacy v1 `.partial` filename so upgrading mid-movie resumes smoothly
+    -- Also check legacy v1/v2 `.partial` filenames so upgrading mid-movie resumes smoothly
     local legacy_partial_path = pre_partial_path:gsub("%.[a-z]+%.partial$", ".partial")
-    local is_incomplete_partial = file_exists(pre_out_path) and (file_exists(pre_partial_path) or file_exists(legacy_partial_path))
+    local raw_vid_for_legacy = resolve_local_path(raw_video_path)
+    local legacy_base = (mp.get_property("filename/no-ext") or "translated"):gsub('[<>:"/\\|?*]', "_")
+    local legacy_hash = short_hash(normalize_path_for_compare(raw_vid_for_legacy ~= "" and raw_vid_for_legacy or legacy_base))
+    local legacy_v1_cache = utils.join_path(
+        mp.command_native({ "expand-path", options.output_dir }),
+        "." .. legacy_base .. "." .. legacy_hash .. ".partial"
+    )
+    local is_incomplete_partial = file_exists(pre_out_path) and (
+        file_exists(pre_partial_path) or file_exists(legacy_partial_path) or file_exists(legacy_v1_cache)
+    )
     local force_restart = opts_override.force_restart == true
 
     if not force_restart and not opts_override.resume and file_exists(pre_out_path) and not is_incomplete_partial then
@@ -1228,7 +1387,7 @@ local function llm_subtrans_translate(opts_override)
     local my_run_id = active_run_id
 
     local sub_track, note_or_err = select_source_sub_track(opts_override.preferred_sid)
-    local out_path, ipc_path, partial_path, out_fmt = compute_target_paths(sub_track, my_run_id)
+    local out_path, ipc_path, partial_path, out_fmt = compute_target_paths(sub_track, my_run_id, true)
 
     msg.info(
         string.format(
@@ -1242,7 +1401,9 @@ local function llm_subtrans_translate(opts_override)
         )
     )
     running = true
+    cancelling = false
     active_ipc_path = ipc_path
+    active_key_file_path = nil
     last_pct_str = "..."
     live_status_detail = is_incomplete_partial and not force_restart and "جاري استئناف الترجمة المتوقفة..." or "جاري التحضير..."
     update_uosc_button()
@@ -1270,8 +1431,9 @@ local function llm_subtrans_translate(opts_override)
     end
     show(live_status_detail)
 
+    local my_key_file = nil
     local function finish_run(err_text, quiet)
-        cleanup_ipc_files(ipc_path)
+        cleanup_ipc_files(ipc_path, my_key_file)
         if my_run_id ~= active_run_id then
             ov:remove()
             return
@@ -1286,8 +1448,10 @@ local function llm_subtrans_translate(opts_override)
             remove_ov(3.5)
         end
         running = false
+        cancelling = false
         py_handle = nil
         active_ipc_path = nil
+        active_key_file_path = nil
         last_pct_str = ""
         live_status_detail = ""
         if active_timer ~= nil then
@@ -1387,57 +1551,64 @@ local function llm_subtrans_translate(opts_override)
 
     local tail_args = {
         py_script,
-        "--model", active_cfg.model,
-        "--fallback-models", active_cfg.fallback_models,
-        "--base-url", active_cfg.base_url,
-        "--ffmpeg-bin", ffmpeg_opt,
-        "--video-url", video_url,
-        "--subtitle-url", ext_sub_url,
-        "--sub-track-id", tostring(sub_track._embedded_sub_idx >= 0 and sub_track._embedded_sub_idx or 0),
-        "--ff-index", tostring(sub_track["ff-index"] or -1),
-        "--sub-codec", tostring(sub_track.codec or ""),
-        "--batch-size", tostring(options.batch_size),
-        "--first-batch-size", tostring(options.first_batch_size),
-        "--dest-lang", options.dest_lang,
+        "--model=" .. active_cfg.model,
+        "--fallback-models=" .. active_cfg.fallback_models,
+        "--base-url=" .. active_cfg.base_url,
+        "--ffmpeg-bin=" .. ffmpeg_opt,
+        "--video-url=" .. video_url,
+        "--subtitle-url=" .. ext_sub_url,
+        "--sub-track-id=" .. tostring(sub_track._embedded_sub_idx >= 0 and sub_track._embedded_sub_idx or 0),
+        "--ff-index=" .. tostring(sub_track["ff-index"] or -1),
+        "--sub-codec=" .. tostring(sub_track.codec or ""),
+        "--batch-size=" .. tostring(options.batch_size),
+        "--first-batch-size=" .. tostring(options.first_batch_size),
+        "--dest-lang=" .. options.dest_lang,
         "--extra-prompt=" .. tostring(options.extra_prompt or ""),
-        "--output-path", out_path,
-        "--output-format", out_fmt,
-        "--ipc-path", ipc_path,
-        "--checkpoint-path", partial_path,
-        "--start-time-ms", tostring(start_time_ms),
-        "--glossary-scope", glossary_scope,
-        "--ass-arabic-font", trim(options.ass_arabic_font),
-        "--strip-sdh", options.strip_sdh and "yes" or "no",
-        "--polish-arabic", options.polish_arabic and "yes" or "no",
+        "--output-path=" .. out_path,
+        "--output-format=" .. out_fmt,
+        "--ipc-path=" .. ipc_path,
+        "--checkpoint-path=" .. partial_path,
+        "--start-time-ms=" .. tostring(start_time_ms),
+        "--glossary-scope=" .. glossary_scope,
+        "--ass-arabic-font=" .. trim(options.ass_arabic_font),
+        "--strip-sdh=" .. (options.strip_sdh and "yes" or "no"),
+        "--polish-arabic=" .. (options.polish_arabic and "yes" or "no"),
     }
     if force_restart then
         tail_args[#tail_args + 1] = "--force-restart"
     end
     if options.debug_log and cache_dir and cache_dir ~= "" then
-        tail_args[#tail_args + 1] = "--debug-log"
-        tail_args[#tail_args + 1] = utils.join_path(cache_dir, "subtrans.debug.log")
+        tail_args[#tail_args + 1] = "--debug-log=" .. utils.join_path(cache_dir, "subtrans.debug.log")
     end
 
     local conf_path = mp.command_native({ "expand-path", "~~/script-opts/" .. CONF_NAME .. ".conf" })
     local conf_has_file = conf_path and file_exists(conf_path)
     if conf_has_file then
-        tail_args[#tail_args + 1] = "--conf-path"
-        tail_args[#tail_args + 1] = conf_path
+        tail_args[#tail_args + 1] = "--conf-path=" .. conf_path
     end
 
     local key_file_opt = trim(options.api_key_file)
     if key_file_opt ~= "" then
         local expanded_kf = mp.command_native({ "expand-path", key_file_opt }) or key_file_opt
-        tail_args[#tail_args + 1] = "--api-key-file"
-        tail_args[#tail_args + 1] = expanded_kf
+        tail_args[#tail_args + 1] = "--api-key-file=" .. expanded_kf
     end
 
     -- Fallback ephemeral `--key-file` if `options.api_key` differs from `.conf`
+    -- Prefer user-private `%TEMP%` on Windows so portable folders never hold temporary keys (M2)
     local opt_key = clean_secret(options.api_key)
     if opt_key ~= "" then
         local conf_key = conf_has_file and read_conf_api_key(conf_path) or ""
         if opt_key ~= conf_key then
             local key_file_path = ipc_path .. ".key"
+            if IS_WINDOWS then
+                local win_tmp = os.getenv("TEMP") or os.getenv("LOCALAPPDATA") or ""
+                if win_tmp ~= "" and dir_exists(win_tmp) then
+                    key_file_path = utils.join_path(
+                        win_tmp,
+                        string.format("mpv_subtrans_%d_%d.key", os.time(), my_run_id)
+                    )
+                end
+            end
             local kf = io.open(key_file_path, "wb")
             if kf then
                 kf:write(opt_key)
@@ -1453,8 +1624,9 @@ local function llm_subtrans_translate(opts_override)
                         })
                     end)
                 end
-                tail_args[#tail_args + 1] = "--key-file"
-                tail_args[#tail_args + 1] = key_file_path
+                my_key_file = key_file_path
+                active_key_file_path = key_file_path
+                tail_args[#tail_args + 1] = "--key-file=" .. key_file_path
             end
         end
     end
@@ -1472,7 +1644,7 @@ local function llm_subtrans_translate(opts_override)
     }, function(success, result, err)
         if my_run_id ~= active_run_id then
             ov:remove()
-            cleanup_ipc_files(ipc_path)
+            cleanup_ipc_files(ipc_path, my_key_file)
             return
         end
         if not success then
@@ -1495,6 +1667,7 @@ local function llm_subtrans_translate(opts_override)
 
         -- Clean up any legacy v1 `.partial` marker if present on 100% completion
         os.remove(legacy_partial_path)
+        os.remove(legacy_v1_cache)
 
         local existing_id = find_loaded_track_by_file(out_path)
         if existing_id then
@@ -1515,10 +1688,12 @@ local function llm_subtrans_translate(opts_override)
         finish_run()
     end)
 
-    local CHECK_INTERVAL_SECS = 1.0
+    local FAST_CHECK_INTERVAL_SECS = 0.2
+    local STEADY_CHECK_INTERVAL_SECS = 1.0
     local last_reload_done = 0
+    local relaxed_to_steady = false
 
-    active_timer = mp.add_periodic_timer(CHECK_INTERVAL_SECS, function()
+    local function poll_ipc_progress()
         if my_run_id ~= active_run_id then return end
         local progress = read_ipc_json()
         if not progress or progress["panic"] then
@@ -1545,6 +1720,13 @@ local function llm_subtrans_translate(opts_override)
             elseif loaded_id and ((done_count - last_reload_done >= 4) or phase ~= "streaming") then
                 mp.commandv("sub-reload", tostring(loaded_id))
                 last_reload_done = done_count
+            end
+
+            -- Once first cue is loaded on screen, relax fast 0.2s TTFS polling to steady 1.0s
+            if not relaxed_to_steady and last_reload_done > 0 and active_timer ~= nil then
+                relaxed_to_steady = true
+                active_timer:kill()
+                active_timer = mp.add_periodic_timer(STEADY_CHECK_INTERVAL_SECS, poll_ipc_progress)
             end
         end
 
@@ -1582,7 +1764,9 @@ local function llm_subtrans_translate(opts_override)
 
         update_uosc_button()
         update_uosc_menu()
-    end)
+    end
+
+    active_timer = mp.add_periodic_timer(FAST_CHECK_INTERVAL_SECS, poll_ipc_progress)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1784,12 +1968,13 @@ local function build_uosc_menu()
         ),
         search_style = "disabled",
         callback = { SCRIPT_NAME, "uosc-callback" },
+        on_close = { SCRIPT_NAME, "uosc-menu-closed" },
         items = items,
     }
 end
 
 update_uosc_menu = function()
-    if not uosc_available then return end
+    if not uosc_available or not uosc_menu_open then return end
     mp.commandv("script-message-to", "uosc", "update-menu", utils.format_json(build_uosc_menu()))
 end
 
@@ -1824,23 +2009,38 @@ local function open_uosc_menu()
         cycle_verified_model()
         return
     end
+    uosc_menu_open = true
     mp.commandv("script-message-to", "uosc", "open-menu", utils.format_json(build_uosc_menu()))
 end
 
+mp.register_script_message("uosc-menu-closed", function()
+    uosc_menu_open = false
+end)
+
 mp.register_script_message("uosc-callback", function(raw_json)
     local ev = utils.parse_json(raw_json or "")
-    if type(ev) ~= "table" or ev.type ~= "activate" or type(ev.value) ~= "table" then
+    if type(ev) ~= "table" then
+        return
+    end
+    if ev.type == "close" then
+        uosc_menu_open = false
+        return
+    end
+    if ev.type ~= "activate" or type(ev.value) ~= "table" then
         return
     end
     local kind, val = ev.value[1], ev.value[2]
     if kind == "action" then
         if val == "start" then
+            uosc_menu_open = false
             mp.commandv("script-message-to", "uosc", "close-menu", "llm_subtrans_menu")
             llm_subtrans_translate({ force_restart = false })
         elseif val == "resume" then
+            uosc_menu_open = false
             mp.commandv("script-message-to", "uosc", "close-menu", "llm_subtrans_menu")
             llm_subtrans_translate({ resume = true })
         elseif val == "force_start" then
+            uosc_menu_open = false
             mp.commandv("script-message-to", "uosc", "close-menu", "llm_subtrans_menu")
             llm_subtrans_translate({ force_restart = true })
         elseif val == "cancel" then
@@ -1853,6 +2053,7 @@ mp.register_script_message("uosc-callback", function(raw_json)
     elseif kind == "model" and val then
         switch_model(val)
     elseif kind == "track" and val then
+        uosc_menu_open = false
         mp.commandv("script-message-to", "uosc", "close-menu", "llm_subtrans_menu")
         llm_subtrans_translate({ force_restart = true, preferred_sid = tonumber(val) })
     end
@@ -1877,6 +2078,7 @@ end)
 -- one-shot broadcast; checking `~~/scripts/uosc` on disk guarantees the
 -- managed toolbar button (`button:llm_subtrans`) still activates cleanly.
 mp.add_timeout(0.4, ensure_uosc_detected)
+mp.add_timeout(0.8, prewarm_python_probe)
 
 mp.register_event("seek", function()
     if running and active_ipc_path then
@@ -1896,7 +2098,10 @@ mp.register_event("file-loaded", function()
     update_uosc_button()
 end)
 
-mp.register_event("end-file", function()
+local last_stale_ipc = nil
+local last_stale_key_file = nil
+
+local function stop_active_run_on_exit(is_shutdown)
     if running then
         active_run_id = active_run_id + 1
         if active_timer ~= nil then
@@ -1904,7 +2109,11 @@ mp.register_event("end-file", function()
             active_timer = nil
         end
         local stale_ipc = active_ipc_path
+        local stale_key = active_key_file_path
         active_ipc_path = nil
+        active_key_file_path = nil
+        last_stale_ipc = stale_ipc
+        last_stale_key_file = stale_key
         if stale_ipc then
             write_cancel_signal(stale_ipc)
         end
@@ -1912,17 +2121,43 @@ mp.register_event("end-file", function()
             mp.abort_async_command(py_handle)
             py_handle = nil
         end
-        if stale_ipc then
+        if is_shutdown then
+            cleanup_ipc_files(stale_ipc, stale_key)
+            last_stale_ipc = nil
+            last_stale_key_file = nil
+        elseif stale_ipc then
+            if stale_key then
+                os.remove(stale_key)
+            end
             mp.add_timeout(0.8, function()
-                cleanup_ipc_files(stale_ipc)
+                cleanup_ipc_files(stale_ipc, stale_key)
+                if last_stale_ipc == stale_ipc then
+                    last_stale_ipc = nil
+                    last_stale_key_file = nil
+                end
             end)
         end
         running = false
+        cancelling = false
         last_pct_str = ""
         live_status_detail = ""
-        update_uosc_button()
-        update_uosc_menu()
+        if not is_shutdown then
+            update_uosc_button()
+            update_uosc_menu()
+        end
+    elseif is_shutdown and (last_stale_ipc or last_stale_key_file) then
+        cleanup_ipc_files(last_stale_ipc, last_stale_key_file)
+        last_stale_ipc = nil
+        last_stale_key_file = nil
     end
+end
+
+mp.register_event("end-file", function()
+    stop_active_run_on_exit(false)
+end)
+
+mp.register_event("shutdown", function()
+    stop_active_run_on_exit(true)
 end)
 
 mp.observe_property("sid", "number", function()
@@ -1958,9 +2193,12 @@ if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
         compute_target_paths = compute_target_paths,
         cleanup_ipc_files = cleanup_ipc_files,
         detect_uosc_on_disk = detect_uosc_on_disk,
+        file_url_to_local_path = file_url_to_local_path,
         rtl_ui = rtl_ui,
         ltr_span = ltr_span,
         build_uosc_menu = build_uosc_menu,
+        update_uosc_menu = update_uosc_menu,
+        write_seek_signal = write_seek_signal,
         osd_ar = osd_ar,
     }
 end

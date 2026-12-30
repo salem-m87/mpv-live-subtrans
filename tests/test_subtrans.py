@@ -224,11 +224,11 @@ class StreamingPipelineAndResumeTests(unittest.TestCase):
             subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["¡Hola!"]),
             subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["How are you?"]),
         ]
-        prefix, history, rem = subtrans.match_resumable_prefix(iter(src), existing_es, target_is_arabic=False)
-        self.assertEqual(len(prefix), 1)
-        self.assertEqual(len(history), 1)
-        rem_list = list(rem)
-        self.assertEqual([c.seq for c in rem_list], [2, 3])
+        restored, fb = subtrans.match_resumable_any_order(src, existing_es, target_is_arabic=False)
+        self.assertEqual(sorted(restored.keys()), [1])
+        self.assertEqual(fb, set())
+        rem_seqs = [c.seq for c in src if c.seq not in restored]
+        self.assertEqual(rem_seqs, [2, 3])
 
     def test_e2e_sse_smart_resume_and_missing_cue_micropatch(self) -> None:
         request_counter = {"calls": 0}
@@ -473,9 +473,9 @@ class StreamingPipelineAndResumeTests(unittest.TestCase):
         ]
         truncated_srt = "1\n00:00:01,000 --> 00:00:02,000\n\u200fالأول.\n\n2\n00:00:03,000 -->"
         parsed = list(subtrans.read_srt_vtt_stream(io.StringIO(truncated_srt)))
-        prefix, _, rem = subtrans.match_resumable_prefix(iter(src), parsed, target_is_arabic=True)
-        self.assertEqual(len(prefix), 1)
-        self.assertEqual([c.seq for c in rem], [2, 3])
+        restored, _ = subtrans.match_resumable_any_order(src, parsed, target_is_arabic=True)
+        self.assertEqual(sorted(restored.keys()), [1])
+        self.assertEqual([c.seq for c in src if c.seq not in restored], [2, 3])
 
 
 class V104FeatureTests(unittest.TestCase):
@@ -1868,6 +1868,394 @@ class V205AssAuditAndRtlTests(unittest.TestCase):
         # normalized_plain_text must ignore RLE/PDF/RLM for clean Smart Resume matching
         c_wrapped = subtrans.DialogueCue(3, doc.cues[2].time_line, [subtrans.RLE + subtrans.RLM + "لا! بل خطئي أنا!" + subtrans.PDF])
         self.assertEqual(c_wrapped.normalized_plain_text(), "لا! بل خطئي أنا!")
+
+
+class V210AuditAndFeatureTests(unittest.TestCase):
+    """Comprehensive regression & feature suite for v2.1.0 (Phase 1 + Phase 2 audit upgrades)."""
+
+    def test_c1_invalidated_partial_does_not_fallback_to_stale_output(self) -> None:
+        class FreshSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                nd = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in nd.strip().splitlines()]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for it in items:
+                    out = json.dumps({"i": it["i"], "t": f"ترجمة جديدة {it['i']}"}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FreshSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src = td_p / "ep.srt"
+                out_srt = td_p / "ep.ar.srt"
+                ipc = td_p / "cache" / "ep.progress"
+                ckpt = td_p / "cache" / "ep.srt.partial"
+                ipc.parent.mkdir(parents=True)
+
+                # Old checkpoint + old output from original dialogue
+                old_cues = [
+                    subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["Old line one."]),
+                    subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["Old line two."]),
+                ]
+                old_tr = {
+                    1: subtrans.DialogueCue(1, old_cues[0].time_line, ["سطر قديم فاسد 1"]),
+                    2: subtrans.DialogueCue(2, old_cues[1].time_line, ["سطر قديم فاسد 2"]),
+                }
+                subtrans.save_sparse_checkpoint(ckpt, subtrans.compute_cues_fingerprint(old_cues, "Arabic"), old_tr, set())
+                out_srt.write_text(subtrans.render_srt_document(old_tr, True, False), encoding="utf-8-sig")
+
+                # Now source text changed with identical timestamps
+                src.write_text(
+                    "1\n00:00:01,000 --> 00:00:02,000\nOld line one.\n\n"
+                    "2\n00:00:03,000 --> 00:00:04,000\nCOMPLETELY EDITED DIALOGUE!\n",
+                    encoding="utf-8",
+                )
+                cfg = subtrans.CLIConfig(
+                    model="mock", fallback_models="mock", base_url=f"http://127.0.0.1:{port}/v1",
+                    ffmpeg_bin="", video_url="", sub_track_id=0, ff_index=-1,
+                    subtitle_url=str(src), dest_lang="Arabic", batch_size=20, first_batch_size=10,
+                    output_path=str(out_srt), ipc_path=str(ipc), checkpoint_path=str(ckpt),
+                    extra_prompt="", strip_sdh="yes", force_restart=False, glossary_scope="off",
+                )
+                subtrans.run_pipeline(cfg, ipc)
+
+                final_txt = out_srt.read_text(encoding="utf-8-sig")
+                self.assertIn("ترجمة جديدة 1", final_txt)
+                self.assertIn("ترجمة جديدة 2", final_txt)
+                self.assertNotIn("قديم فاسد", final_txt)
+                self.assertTrue((ipc.parent / "ep.ar.srt.bak").is_file(), "Stale output must be backed up before overwrite")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_h2_cancellable_ffmpeg_runner_kills_child_process(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ipc = Path(td) / "cancel_test.progress"
+            reporter = subtrans.IPCReporter(ipc)
+            # Launch a child Python process that sleeps for 30s; write cancel signal after 0.25s
+            def _cancel_soon() -> None:
+                import time as _t
+                _t.sleep(0.25)
+                reporter.cancel_path.write_text("1", encoding="utf-8")
+
+            threading.Thread(target=_cancel_soon, daemon=True).start()
+            with self.assertRaises(subtrans.CancelledError):
+                subtrans.run_ffmpeg_text(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    reporter=reporter,
+                    timeout_secs=10.0,
+                )
+            self.assertEqual(len(subtrans._ACTIVE_CHILD_PROCS), 0)
+
+    def test_h3_micropatch_propagates_fatal_auth_error(self) -> None:
+        class AuthFailClient:
+            def stream_chat(self, *args, **kwargs):
+                raise subtrans.FatalAPIError("مفتاح API غير صالح (401)")
+
+        cues = [
+            subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:02,000", ["Line 1"]),
+            subtrans.DialogueCue(2, "00:00:03,000 --> 00:00:04,000", ["Line 2"]),
+        ]
+        staged = {0: subtrans.DialogueCue(1, cues[0].time_line, ["سطر 1"])}
+        with self.assertRaises(subtrans.FatalAPIError):
+            subtrans.patch_missing_interior_cues(
+                client=AuthFailClient(),  # type: ignore[arg-type]
+                model_chain=["m1"],
+                exhausted_models=set(),
+                system_prompt="sys",
+                batch_meta={"media_title": "M", "track_title": "T"},
+                batch_cleaned=cues,
+                batch_raw=cues,
+                staged=staged,
+                missing_indices=[1],
+            )
+        self.assertNotIn(1, staged, "Fatal auth error must NOT silently fill untranslated source text")
+
+    def test_h4_leading_dash_filename_via_equals_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            dash_srt = td_p / "-leading-dash.srt"
+            dash_srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello!\n", encoding="utf-8")
+            # Invoke argparse with `--flag=value` syntax used by main.lua
+            orig_argv = sys.argv
+            try:
+                sys.argv = [
+                    "subtrans.py",
+                    "--subtitle-url=-episode01.srt",
+                    f"--output-path={td_p / '-out.ar.srt'}",
+                    f"--ipc-path={td_p / '-ipc.progress'}",
+                    "--extra-prompt=-keep formal",
+                ]
+                cfg = subtrans.parse_cli_config()
+                self.assertEqual(cfg.subtitle_url, "-episode01.srt")
+                self.assertEqual(cfg.extra_prompt, "-keep formal")
+            finally:
+                sys.argv = orig_argv
+
+    def test_h6_mid_stream_live_seek_interrupt_aborts_old_batch_and_jumps(self) -> None:
+        requested_batches: List[List[int]] = []
+        ipc_holder: List[Path] = []
+
+        class SlowSeekSSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                import time as _t
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                nd = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in nd.strip().splitlines()]
+                ids = [it["i"] for it in items]
+                requested_batches.append(ids)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for idx, it in enumerate(items):
+                        out = json.dumps({"i": it["i"], "t": f"مترجم {it['i']}"}, ensure_ascii=False)
+                        chunk = {"choices": [{"delta": {"content": out + "\n"}, "finish_reason": None}]}
+                        self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        # On batch 1 after emitting cue #1, simulate user seeking to minute 2 (120,000 ms -> cue #12)!
+                        if len(requested_batches) == 1 and idx == 0:
+                            ipc_holder[0].with_suffix(".progress.seek").write_text("120000", encoding="utf-8")
+                            _t.sleep(0.38)
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowSeekSSEHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                blocks = []
+                for i in range(1, 16):
+                    s = i * 10
+                    e = s + 4
+                    blocks.append(f"{i}\n00:{s//60:02d}:{s%60:02d},000 --> 00:{e//60:02d}:{e%60:02d},000\nLine {i}.\n")
+                src = td_p / "long.srt"
+                src.write_text("\n".join(blocks), encoding="utf-8")
+                out_srt = td_p / "long.ar.srt"
+                ipc = td_p / "run.progress"
+                ipc_holder.append(ipc)
+
+                cfg = subtrans.CLIConfig(
+                    model="mock", fallback_models="mock", base_url=f"http://127.0.0.1:{port}/v1",
+                    ffmpeg_bin="", video_url="", sub_track_id=0, ff_index=-1,
+                    subtitle_url=str(src), dest_lang="Arabic", batch_size=10, first_batch_size=10,
+                    output_path=str(out_srt), ipc_path=str(ipc), checkpoint_path=str(td_p / "long.partial"),
+                    extra_prompt="", strip_sdh="yes", force_restart=True, glossary_scope="off",
+                )
+                subtrans.run_pipeline(cfg, ipc)
+
+                # Batch 1 started at [1..10], got interrupted mid-stream -> Batch 2 MUST jump immediately to [12..15]!
+                self.assertGreaterEqual(len(requested_batches), 3)
+                self.assertEqual(requested_batches[0][0], 1)
+                self.assertEqual(requested_batches[1], [12, 13, 14, 15], f"Expected immediate jump to [12..15], got {requested_batches}")
+                final_cues = subtrans.load_existing_translated_cues(out_srt)
+                self.assertEqual(len(final_cues), 15)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_m4_ndjson_hardening_and_srt_literal_newline_split(self) -> None:
+        buf = subtrans.NDJSONStreamBuf()
+        buf.put(
+            '{"i": true, "t": "bad bool"}\n'
+            '{"i": 1.5, "t": "bad float"}\n'
+            '{"i": 1, "t": {"bad": "dict"}}\n'
+            '{"i": 2, "t": "أول"}{"i": 3, "t": "ثاني"}\n'
+            'Here: [{"i": 4, "t": ["سطر أ", "سطر ب"]}, {"i": 5, "t": "سطر\\\\nجديد"}]\n'
+        )
+        objs = buf.pop_objects(flush_final=True)
+        self.assertEqual(
+            objs,
+            [
+                (2, ["أول"]),
+                (3, ["ثاني"]),
+                (4, ["سطر أ", "سطر ب"]),
+                (5, ["سطر", "جديد"]),
+            ],
+        )
+
+        # SRT block must also split literal `\n` / `\N` and never duplicate `{\an8}`
+        cue = subtrans.DialogueCue(1, "00:00:01,000 --> 00:00:03,000", [r"{\an8}السطر الأول\Nالسطر الثاني"], pos_tag=r"{\an8}")
+        srt_txt = cue.to_srt_block(apply_rtl=True, strip_sdh=True, polish_arabic=False)
+        self.assertEqual(srt_txt.count(r"{\an8}"), 1)
+        self.assertNotIn(r"\N", srt_txt)
+        self.assertEqual(len(srt_txt.splitlines()), 4)
+
+    def test_m5_arabic_polish_persian_norm_multiline_bold_and_ltr_isolation(self) -> None:
+        # Negative number inside <b> must NOT get space inserted (`<b>-10</b>`, not `<b>- 10</b>`)
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["<b>-10</b> درجات تحت الصفر", "الطقس بارد"]),
+            ["<b>-10</b> درجات تحت الصفر", "الطقس بارد"],
+        )
+        # Persian Kaf/Yeh normalization + comma/question after digits/parens
+        self.assertEqual(
+            subtrans.polish_arabic_lines(["فی عام 1999, ذهب (أحمد), إلیک?"]),
+            ["في عام 1999، ذهب (أحمد)، إليك؟"],
+        )
+        # Multi-line & auto-wrapped <b>...</b> preserved in AssDocument.render()
+        ass_src = (
+            "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,Line\n"
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        out_bold = doc.render(
+            {1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["<b>لقد انتظرنا هذه اللحظة الحاسمة طويلاً يا صديقي العزيز ولا يمكننا التراجع الآن</b>"])},
+            apply_rtl=True,
+            strip_sdh=True,
+            polish_arabic=True,
+        )
+        self.assertIn(r"{\b1}", out_bold)
+        self.assertIn(r"{\b0}", out_bold)
+        self.assertIn(r"\N", out_bold)
+
+        # Compound Latin/numeric tokens (`USB-C`, `C++`, `3:00 PM`) isolated with LRE...PDF
+        wrapped = subtrans.wrap_rtl_subtitle_line("استخدمت منفذ USB-C ولغة C++ الساعة 3:00 PM")
+        self.assertIn(subtrans.LRE + "USB-C" + subtrans.PDF, wrapped)
+        self.assertIn(subtrans.LRE + "C++" + subtrans.PDF, wrapped)
+        self.assertIn(subtrans.LRE + "3:00 PM" + subtrans.PDF, wrapped)
+
+    def test_m6_duplicate_timestamp_partial_resume_guard(self) -> None:
+        dup_src = [
+            subtrans.DialogueCue(1, "00:00:05,000 --> 00:00:08,000", ["Hello there!"]),
+            subtrans.DialogueCue(2, "00:00:05,000 --> 00:00:08,000", ["TOKYO STATION"]),
+            subtrans.DialogueCue(3, "00:00:09,000 --> 00:00:11,000", ["Let's go."]),
+        ]
+        partial_tr = [
+            subtrans.DialogueCue(2, "00:00:05,000 --> 00:00:08,000", ["محطة طوكيو"]),
+            subtrans.DialogueCue(3, "00:00:09,000 --> 00:00:11,000", ["هيا بنا"]),
+        ]
+        restored, _ = subtrans.match_resumable_any_order(dup_src, partial_tr, target_is_arabic=True)
+        # Ambiguous duplicate timestamp (2 in src vs 1 in partial) must be skipped, while unique cue #3 matches!
+        self.assertNotIn(1, restored)
+        self.assertNotIn(2, restored)
+        self.assertIn(3, restored)
+
+    def test_ass_actor_speaker_context_lookahead_gender_prompt_and_auto_font(self) -> None:
+        ass_src = (
+            "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,Sakura,0,0,0,,I won't give up!\n"
+            "Dialogue: 0,0:00:03.00,0:00:05.00,Default,Default,0,0,0,,Generic actor ignored.\n"
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True, arabic_font="auto")
+        self.assertEqual(doc.cues[0].speaker, "Sakura")
+        self.assertEqual(doc.cues[1].speaker, "")
+        nd0 = json.loads(doc.cues[0].to_ndjson())
+        nd1 = json.loads(doc.cues[1].to_ndjson())
+        self.assertEqual(nd0.get("s"), "Sakura")
+        self.assertNotIn("s", nd1)
+
+        # Lookahead preview in build_context_section
+        ctx = subtrans.build_context_section(
+            [],
+            following_lookahead=[subtrans.DialogueCue(10, "00:00:10,000 --> 00:00:12,000", ["...so be careful!"], speaker="Kenji")],
+        )
+        self.assertIn("Following scene cues", ctx)
+        self.assertIn("(Kenji) ...so be careful!", ctx)
+
+        # Arabic system prompt includes (م)/(ث) gender tags in glossary rule
+        ar_sys = subtrans.build_system_prompt("Arabic", "", enable_glossary=True)
+        self.assertIn("(م)", ar_sys)
+        self.assertIn("(ث)", ar_sys)
+
+        # Auto Arabic font resolution returns a real non-empty font name (never literal "auto")
+        auto_font = subtrans.resolve_ass_arabic_font("auto")
+        self.assertTrue(bool(auto_font) and auto_font.lower() != "auto")
+
+        # L5: URL query key and x-goog-api-key header redaction
+        red = subtrans.redact_secrets("GET https://api.example/v1?key=MyQuerySecret99 | x-goog-api-key: MyHdrSecret88")
+        self.assertNotIn("MyQuerySecret99", red)
+        self.assertNotIn("MyHdrSecret88", red)
+
+    def test_h1_ass_incremental_render_cache_and_echo_guard(self) -> None:
+        ass_src = (
+            "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello\n"
+            "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,World\n"
+        )
+        doc = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True)
+        tr_map = {1: subtrans.DialogueCue(1, doc.cues[0].time_line, ["مرحباً"])}
+        r1 = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=True)
+        self.assertEqual(len(doc._render_cache), 1)
+        tr_map[2] = subtrans.DialogueCue(2, doc.cues[1].time_line, ["بالعالم"])
+        r2 = doc.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=True)
+        self.assertEqual(len(doc._render_cache), 2)
+        self.assertIn("مرحباً", r1)
+        self.assertIn("بالعالم", r2)
+
+        # Echo guard E2E: if LLM echoes English verbatim in batch 1, micro-patch recovers Arabic
+        calls = {"n": 0}
+
+        class EchoHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                calls["n"] += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                nd = body["messages"][-1]["content"].split("<<<DIALOGUE_NDJSON>>>\n", 1)[1]
+                items = [json.loads(ln) for ln in nd.strip().splitlines()]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for it in items:
+                    txt = it["src"] if (calls["n"] == 1 and it["i"] == 2) else f"ترجمة سليمة {it['i']}"
+                    out = json.dumps({"i": it["i"], "t": txt}, ensure_ascii=False)
+                    chunk = {"choices": [{"delta": {"content": out + "\n"}, "finish_reason": None}]}
+                    self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src = td_p / "echo.srt"
+                src.write_text(
+                    "1\n00:00:01,000 --> 00:00:02,000\nGood morning.\n\n"
+                    "2\n00:00:03,000 --> 00:00:04,000\nThis should not stay English.\n",
+                    encoding="utf-8",
+                )
+                out_srt = td_p / "echo.ar.srt"
+                ipc = td_p / "echo.progress"
+                cfg = subtrans.CLIConfig(
+                    model="mock", fallback_models="mock", base_url=f"http://127.0.0.1:{port}/v1",
+                    ffmpeg_bin="", video_url="", sub_track_id=0, ff_index=-1,
+                    subtitle_url=str(src), dest_lang="Arabic", batch_size=10, first_batch_size=10,
+                    output_path=str(out_srt), ipc_path=str(ipc), extra_prompt="",
+                    strip_sdh="yes", force_restart=True, glossary_scope="off",
+                )
+                subtrans.run_pipeline(cfg, ipc)
+                self.assertEqual(calls["n"], 2, "Echo guard must trigger micro-patch for verbatim English echo")
+                self.assertIn("ترجمة سليمة 2", out_srt.read_text(encoding="utf-8-sig"))
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

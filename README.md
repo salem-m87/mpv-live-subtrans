@@ -46,7 +46,7 @@
 - **تنقية الحوار الصافي (<span dir="ltr">`Pure-Dialogue SDH Filter`</span>) وكشف ذكي للترميز:** يختار مسار الحوار النظيف تلقائياً، ويتجاوز المسارات الصورية (<span dir="ltr">`Blu-ray PGS / VobSub`</span>)، ويزيل <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> وأسماء المتحدثين <span dir="ltr">`MAN:`</span> وشارات الموسيقى `♪`، ويكتشف ترميزات الملفات القديمة (<span dir="ltr">`UTF-8 / UTF-16 / Windows-1256 / Windows-1252`</span>) بدقة دون إفساد الحروف الأوروبية أو العربية.
 - **الاستئناف الخرائطي الذكي (<span dir="ltr">`Sparse Smart Checkpoint & Resume`</span>):** أوقف البث أو أغلق `mpv` في أي وقت؛ يحفظ المحرك خريطة الأسطر المنجزة (حتى لو تُرجمت من منتصف الفيلم) ويكمل الأسطر المتبقية فقط عند الضغط على <span dir="ltr">`Ctrl+t`</span>، دون ترك ملفات فارغة (`0` بايت).
 - **قاطع دائرة سريع التدوير (<span dir="ltr">`Fast-Rotating Two-Tier Circuit Breaker`</span>):** يستبعد النماذج منتهية الحصة اليومية (<span dir="ltr">`PerDay`</span>) أو غير المتاحة (`404`)، وعند حدوث حدّ الدقيقة (<span dir="ltr">`429 RPM`</span>) أو ضغط الخادم (<span dir="ltr">`500–529`</span>) ينتقل **فوراً بدون توقف** للنموذج الاحتياطي مع وضع الأساسي في تهدئة مؤقتة والعودة إليه تلقائياً فور انتهائها (ويعرض عداداً تنازلياً حياً إذا كانت كل النماذج في تهدئة).
-- **تنعيم وتقسيم عربي ذكي + دعم متعدد اللغات (<span dir="ltr">`ISO 639-1/2`</span>):** يضبط علامات <span dir="ltr">`U+200F (RLM)`</span> والترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) ويقسم الأسطر العربية المفردة الطويلة تلقائياً لسطرين متوازنين (<span dir="ltr">`polish_arabic=yes`</span>)، كما يدعم الترجمة إلى أي لغة هدف (<span dir="ltr">`Spanish`</span>، <span dir="ltr">`French`</span>، <span dir="ltr">`German`</span>، <span dir="ltr">`Turkish`</span>، <span dir="ltr">`English`</span>...) مع استبعاد ذكي لمسارات اللغة الهدف.
+- **تنعيم وتقسيم عربي ذكي + دعم متعدد اللغات (<span dir="ltr">`ISO 639-1/2`</span>):** يضبط تغليف <span dir="ltr">`RLE+RLM...PDF`</span> (<span dir="ltr">`U+202B`/`U+200F`/`U+202C`</span>) والترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) ويقسم الأسطر العربية المفردة الطويلة تلقائياً لسطرين متوازنين (<span dir="ltr">`polish_arabic=yes`</span>)، كما يدعم الترجمة إلى أي لغة هدف (<span dir="ltr">`Spanish`</span>، <span dir="ltr">`French`</span>، <span dir="ltr">`German`</span>، <span dir="ltr">`Turkish`</span>، <span dir="ltr">`English`</span>...) مع استبعاد ذكي لمسارات اللغة الهدف.
 
 ---
 
@@ -171,7 +171,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 تعمل الإضافة بإعدادات افتراضية مدروسة فور إضافة <span dir="ltr">`api_key`</span> فقط. لتخصيص النماذج أو اللغة أو صيغة الأنمي أو المسرد، افتح الجدول التالي:
 
 <details>
-<summary><strong>عرض جدول الإعدادات الكامل (20 خياراً)</strong></summary>
+<summary><strong>عرض جدول الإعدادات الكامل (21 خياراً)</strong></summary>
 
 <br>
 
@@ -183,7 +183,7 @@ Ctrl+T script-binding llm_subtrans/open_menu
 | <span dir="ltr">`target_lang_code`</span> | *(تلقائي مثل <span dir="ltr">`ar`</span>)* | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span> أو <span dir="ltr">`.ar.ass`</span>) |
 | <span dir="ltr">`output_format`</span> | <span dir="ltr">`auto`</span> | صيغة الإخراج: <span dir="ltr">`auto`</span> (يُخرج <span dir="ltr">`.ass`</span> تلقائياً لمصادر الأنمي <span dir="ltr">`ASS/SSA`</span> و <span dir="ltr">`.srt`</span> لغيرها) أو <span dir="ltr">`srt`</span> أو <span dir="ltr">`ass`</span> |
 | <span dir="ltr">`glossary_scope`</span> | <span dir="ltr">`folder`</span> | نطاق مسرد الأسماء والجنس: <span dir="ltr">`folder`</span> (مشترك لحلقات نفس المجلد) أو <span dir="ltr">`file`</span> أو <span dir="ltr">`off`</span> |
-| <span dir="ltr">`ass_arabic_font`</span> | *(فارغ — خط النمط الأصلي)* | اسم خط عربي اختياري يُطبّق على أنماط الحوار عند إخراج ملفات <span dir="ltr">`.ass`</span> |
+| <span dir="ltr">`ass_arabic_font`</span> | *(فارغ — خط النمط الأصلي)* | اسم خط عربي اختياري لأنماط الحوار في `.ass` (أو <span dir="ltr">`auto`</span> لاختيار أفضل خط عربي مثبّت تلقائياً) |
 | <span dir="ltr">`model`</span> | *(تلقائي: <span dir="ltr">`gemini-3-flash-preview`</span>)* | النموذج الأساسي للترجمة |
 | <span dir="ltr">`fallback_models`</span> | *(سلسلة نماذج Gemini التلقائية: `3 Flash`، `4 Helium`، `3.1 / 3.5 Flash-Lite`، `4 Hydrogen`)* | النماذج الاحتياطية بالترتيب مفصولة بفواصل `,` |
 | <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من بادئة المفتاح)* | رابط الخادم المتوافق مع OpenAI (لـ DeepSeek داخل `.conf` اضبط <span dir="ltr">`https://api.deepseek.com/v1`</span>؛ ولـ Ollama المحلي <span dir="ltr">`http://localhost:11434/v1`</span> بدون مفتاح) |
@@ -237,7 +237,7 @@ Translated cues begin appearing on screen within seconds of pressing **`Ctrl+t`*
 - **Pure-Dialogue SDH Filter & Smart Legacy Encoding Detection:** Prefers clean dialogue tracks over SDH/CC, skips bitmap tracks (Blu-ray PGS/VobSub), strips `[sighs]`, `(whispers)`, `SPEAKER:`, and `♪` music cues, and accurately detects `UTF-8`, `UTF-16` (with or without BOM), legacy Arabic `Windows-1256`, and Western `Windows-1252` without corrupting European or Arabic characters.
 - **Sparse Smart Checkpoint & Resume:** Pause or close `mpv` anytime; v2 sparse `.partial` checkpoints track out-of-order translated cues by source fingerprint and timestamp, resuming only untranslated gaps with zero 0-byte file leftovers.
 - **Fast-Rotating Two-Tier Circuit Breaker:** Permanently skips models on daily quota exhaustion (`PerDay`), `404`, or model-specific `400/422` errors, while per-minute `429 RPM` limits and transient `500–529` errors rotate **immediately with zero pause** to the next healthy fallback model and automatically return to the primary model once its cooldown expires (showing a live 1s OSD countdown only when all models are in cooldown).
-- **Smart Arabic Polish, Line Wrapping & Multilingual ISO 639-1/2 Support:** Applies `U+200F (RLM)` BiDi marks, Arabic punctuation (`؟`, `،`, `؛`), and automatic 2-line balanced wrapping for long single-line Arabic dialogue (`polish_arabic=yes`), while supporting any target language (`dest_lang=Spanish`, `French`, `German`, `Turkish`, `English`, etc.) with full 2-letter and 3-letter ISO 639-1/2 target-track exclusion.
+- **Smart Arabic Polish, Line Wrapping & Multilingual ISO 639-1/2 Support:** Applies `RLE+RLM...PDF` (`U+202B`/`U+200F`/`U+202C`) BiDi wrapping, Arabic punctuation (`؟`, `،`, `؛`), and automatic 2-line balanced wrapping for long single-line Arabic dialogue (`polish_arabic=yes`), while supporting any target language (`dest_lang=Spanish`, `French`, `German`, `Turkish`, `English`, etc.) with full 2-letter and 3-letter ISO 639-1/2 target-track exclusion.
 
 ---
 
@@ -342,7 +342,7 @@ If you use [`uosc`](https://github.com/tomasklaen/uosc), add `button:llm_subtran
 Smart defaults work out of the box with just `api_key`. Expand below to customize models, target language, anime ASS output, or glossary behavior:
 
 <details>
-<summary><strong>View Full Configuration Table (20 options)</strong></summary>
+<summary><strong>View Full Configuration Table (21 options)</strong></summary>
 
 <br>
 
@@ -354,7 +354,7 @@ Smart defaults work out of the box with just `api_key`. Expand below to customiz
 | `target_lang_code` | *(auto, e.g. `ar`)* | Language code used for the output suffix (`.ar.srt` / `.ar.ass`) |
 | `output_format` | `auto` | Output format: `auto` (native `.ass` for `ASS/SSA` sources, `.srt` otherwise), `srt`, or `ass` |
 | `glossary_scope` | `folder` | Zero-call character/gender glossary scope: `folder` (shared across episodes in the same folder), `file`, or `off` |
-| `ass_arabic_font` | *(empty — keep style font)* | Optional font name applied to dialogue styles when outputting native `.ass` |
+| `ass_arabic_font` | *(empty — keep style font)* | Optional font name applied to dialogue styles when outputting native `.ass` (or `auto` to pick the best installed Arabic font automatically) |
 | `model` | *(auto: `gemini-3-flash-preview`)* | Primary translation model |
 | `fallback_models` | *(auto Gemini chain: `3 Flash`, `4 Helium`, `3.1 / 3.5 Flash-Lite`, `4 Hydrogen`)* | Comma-separated ordered fallback models |
 | `base_url` | *(auto-detected from key prefix)* | OpenAI-compatible base URL (for DeepSeek keys in `.conf`, set `https://api.deepseek.com/v1`; for keyless local Ollama, `http://localhost:11434/v1`) |

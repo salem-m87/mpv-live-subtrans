@@ -114,10 +114,10 @@ if [[ -t 0 || -t 1 ]] && (exec </dev/tty) 2>/dev/null; then
   if [[ -n "$NEW_KEY" ]]; then
     mkdir -p "$(dirname "$CONF_PATH")"
     if [[ -n "$PY_BIN" ]]; then
-      "$PY_BIN" - "$CONF_PATH" "$NEW_KEY" <<'PY'
-import pathlib, re, sys
+      SUBTRANS_NEW_KEY="$NEW_KEY" "$PY_BIN" - "$CONF_PATH" <<'PY'
+import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
-key = sys.argv[2]
+key = os.environ.get("SUBTRANS_NEW_KEY", "")
 lines = p.read_text(encoding="utf-8-sig").splitlines() if p.exists() else []
 replaced = False
 out = []
@@ -129,15 +129,28 @@ for ln in lines:
         out.append(ln)
 if not replaced:
     out.append(f"api_key={key}")
-p.write_text("\n".join(out) + "\n", encoding="utf-8")
+tmp = p.with_name(p.name + ".tmp")
+tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+os.replace(tmp, p)
 PY
     else
-      ESC_KEY="$(printf '%s' "$NEW_KEY" | sed -e 's/[\\&|]/\\&/g')"
-      if [[ -f "$CONF_PATH" ]] && grep -qE '^[[:space:]]*api_key[[:space:]]*=' "$CONF_PATH"; then
-        sed -i.bak -E "s|^[[:space:]]*api_key[[:space:]]*=.*|api_key=$ESC_KEY|" "$CONF_PATH" && rm -f "$CONF_PATH.bak"
-      else
-        printf '\napi_key=%s\n' "$NEW_KEY" >> "$CONF_PATH"
+      TMP_CONF="${CONF_PATH}.tmp"
+      REPLACED=0
+      : > "$TMP_CONF"
+      if [[ -f "$CONF_PATH" ]]; then
+        while IFS= read -r ln || [[ -n "$ln" ]]; do
+          if [[ "$REPLACED" -eq 0 && "$ln" =~ ^[[:space:]]*api_key[[:space:]]*= ]]; then
+            printf 'api_key=%s\n' "$NEW_KEY" >> "$TMP_CONF"
+            REPLACED=1
+          else
+            printf '%s\n' "$ln" >> "$TMP_CONF"
+          fi
+        done < "$CONF_PATH"
       fi
+      if [[ "$REPLACED" -eq 0 ]]; then
+        printf 'api_key=%s\n' "$NEW_KEY" >> "$TMP_CONF"
+      fi
+      mv "$TMP_CONF" "$CONF_PATH"
     fi
     chmod 600 "$CONF_PATH" 2>/dev/null || true
     echo "  [OK] Saved API key to $CONF_PATH"

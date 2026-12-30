@@ -16,16 +16,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.10", "3.12", "3.13"]
         include:
           - os: windows-latest
             python-version: "3.8"
           - os: macos-latest
             python-version: "3.12"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install Lua, LuaJIT, mpv & ffmpeg (Ubuntu E2E runner)
@@ -33,12 +33,24 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq lua5.2 luajit mpv ffmpeg
-      - name: Check Lua syntax & run Lua behavioral unit tests (Ubuntu)
+      - name: Check Lua syntax, installer shell syntax & run Lua tests (Ubuntu)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: |
+          bash -n install.sh
           luac5.2 -p scripts/llm-subtrans/main.lua
           lua5.2 tests/test_main_lua.lua
           luajit tests/test_main_lua.lua
+      - name: Check PowerShell installer syntax (Windows)
+        if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'
+        shell: pwsh
+        run: |
+          $errs = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "install.ps1"), [ref]$null, [ref]$errs) | Out-Null
+          if ($errs -and $errs.Count -gt 0) {
+            $errs | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "install.ps1 syntax verified OK"
       - name: Compile & run standard-library Python + headless mpv E2E suite
         run: |
           python -m py_compile scripts/llm-subtrans/subtrans.py tests/test_subtrans.py

@@ -201,7 +201,7 @@ local function run_test(name, fn)
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.0.5", "VERSION")
+    assert_eq(mod.VERSION, "2.1.0", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -385,7 +385,7 @@ run_test("test_uosc_menu_arabic_bidi_wrapping", function()
     local menu = mod.build_uosc_menu()
     assert_true(menu.title:sub(1, #rle) == rle, "menu title must start with RLE for libass RTL")
     assert_true(menu.title:sub(-#pdf) == pdf, "menu title must end with PDF")
-    assert_true(menu.title:find(lre .. "mpv-live-subtrans v2.0.5" .. pdf, 1, true) ~= nil, "Latin version must be isolated with LRE..PDF")
+    assert_true(menu.title:find(lre .. "mpv-live-subtrans v2.1.0" .. pdf, 1, true) ~= nil, "Latin version must be isolated with LRE..PDF")
     assert_true(menu.footnote:sub(1, #rle) == rle, "footnote must start with RLE")
 
     local found_dual = false
@@ -402,6 +402,57 @@ run_test("test_uosc_menu_arabic_bidi_wrapping", function()
         end
     end
     assert_true(found_dual and found_sdh, "menu must include dual and SDH items")
+    assert_true(type(menu.on_close) == "table" and menu.on_close[2] == "uosc-menu-closed", "menu must register on_close for M8")
+end)
+
+run_test("test_v210_ascii_ipc_readonly_dir_file_url_and_shutdown_H5_M2_M7_L3", function()
+    -- M7: Short ASCII IPC & partial paths even for long Unicode video filenames
+    mod.options.output_format = "auto"
+    mod.options.save_next_to_video = false
+    mock_state.props["path"] = "C:/Movies/Anime/進撃の巨人 - فيلم طويل جداً [1080p].mkv"
+    mock_state.props["filename/no-ext"] = "進撃の巨人 - فيلم طويل جداً [1080p]"
+    local tr_srt = { id = 1, type = "sub", lang = "eng", codec = "subrip", external = false }
+    local _, ipc_p, partial_p = mod.compute_target_paths(tr_srt, 7, true)
+    assert_true(ipc_p:match("/subtrans_[0-9a-f]+%.run_7%.progress$") ~= nil, "IPC path must use short ASCII hash stem: " .. ipc_p)
+    assert_true(partial_p:match("/subtrans_[0-9a-f]+%.srt%.partial$") ~= nil, "Partial path must use short ASCII hash stem: " .. partial_p)
+
+    -- H5: Read-only video dir with pre-existing .ar.srt must allow read (for_write=false) but redirect to cache on write (for_write=true)
+    mod.options.save_next_to_video = true
+    local ro_dir = "Z:/ReadOnlyDVD"
+    local ro_vid = ro_dir .. "/Movie.mkv"
+    local ro_sub = ro_dir .. "/Movie.ar.srt"
+    mock_state.dirs[ro_dir] = true
+    mock_state.files[ro_sub] = true
+    mock_state.props["path"] = ro_vid
+    mock_state.props["filename/no-ext"] = "Movie"
+    local read_out = mod.compute_target_paths(tr_srt, nil, false)
+    local write_out = mod.compute_target_paths(tr_srt, 8, true)
+    assert_eq(norm_slash(read_out), ro_sub, "for_write=false should locate existing .ar.srt in read-only dir")
+    assert_true(norm_slash(write_out):find("C:/Cache/", 1, true) == 1, "for_write=true must redirect read-only dir to cache: " .. write_out)
+    mock_state.files[ro_sub] = nil
+    mock_state.dirs[ro_dir] = nil
+
+    -- L3: file://localhost/ and UNC file://server/share/ URL parsing
+    assert_eq(mod.file_url_to_local_path("file://localhost/C:/Movies/ep%201.mkv"), "C:\\Movies\\ep 1.mkv", "file://localhost/C:/")
+    assert_eq(mod.file_url_to_local_path("file://nas01/media/Anime/ep1.mkv"), "\\\\nas01\\media\\Anime\\ep1.mkv", "UNC file://")
+
+    -- M2: shutdown event registered
+    assert_true(mock_state.events["shutdown"] ~= nil, "shutdown cleanup event must be registered")
+
+    -- H6: write_seek_signal writes valid ms payload cleanly
+    local tmp_seek_base = os.tmpname()
+    os.remove(tmp_seek_base)
+    mod.write_seek_signal(tmp_seek_base, 123456.7)
+    local sf = io.open(tmp_seek_base .. ".seek", "rb")
+    assert_true(sf ~= nil, "seek file must be created")
+    local seek_val = sf:read("*a")
+    sf:close()
+    os.remove(tmp_seek_base .. ".seek")
+    assert_eq(seek_val, "123456", "seek payload must equal floored ms")
+
+    -- Restore props
+    mock_state.props["path"] = "C:/Movies/Anime/Episode01.mkv"
+    mock_state.props["filename/no-ext"] = "Episode01"
 end)
 
 if tests_failed > 0 then

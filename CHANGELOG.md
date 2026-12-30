@@ -2,6 +2,34 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.1.0] - 2026-12-30
+
+### Security & Stability
+- **Fixed Checkpoint Fingerprint Bypass (`C1`):** When an existing `.partial` checkpoint fails SHA-256 fingerprint validation (source subtitle edited or `dest_lang` changed), `run_pipeline()` no longer falls back to timestamp-only matching against the stale output file; instead it safely backs up the old file to cache (`.bak`) and translates fresh.
+- **Zero-Orphan FFmpeg Process Lifecycle (`H2`):** Replaced blocking `subprocess.run` in `run_ffmpeg_text()` with cancellable `Popen` + timeout polling, registered `SIGTERM`/`SIGINT`/`atexit` child cleanup handlers, attached child processes to a Windows `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object (`ctypes`), and added a synchronous `shutdown` event hook in `main.lua` so quitting `mpv` or cancelling mid-extraction leaves zero orphan `ffmpeg` processes or stale `.progress`/`.key` files.
+- **Fatal Error Propagation in Micro-Patching (`H3`):** Distinguished `FatalAPIError` (auth `401`/`403`, invalid API key, SSL, daily quota exhaustion, persistent network outage) from empty single-cue LLM responses so `patch_missing_interior_cues()` never swallows fatal failures into untranslated source text.
+- **Hardened CLI, Read-Only Folders, Config & Installer Security (`H4`, `H5`, `M1`–`M3`, `L1`–`L5`):**
+  - Passed all `main.lua` → `subtrans.py` string/path arguments using `--flag=value` syntax so filenames starting with `-` never crash `argparse`.
+  - Enforced `is_dir_writable(dir)` for write/retranslate operations even when a pre-existing `.ar.srt` exists inside a read-only video folder (falling back cleanly to `output_dir`).
+  - Removed API key CLI argument exposure in `install.sh` (`ps aux` safe via env/bash), added `force=True` to `logging.basicConfig`, extended `SECRET_TOKEN_RE` for `?key=` / `x-goog-api-key`, moved ephemeral Windows `.key` files to user-private `%TEMP%`, closed `HTTPError` sockets cleanly (zero `ResourceWarning`), and made `persist_conf_key()` and HTTP subtitle cache writes atomic.
+  - Upgraded `file_url_to_local_path()` for `file://localhost/...` and UNC paths, hardened Windows `ensure_directory()` against `%VAR%`/`^` metacharacters, and added double-press cancellation guard (`cancelling`).
+
+### Performance & UX
+- **Incremental Cached `AssDocument.render()` & Disk-Flush Throttling (`H1`):** Cached rendered dialogue slots in memory so repeated flushes on 55,000-line Blu-ray `.ass` files no longer stall SSE streaming; throttled mid-stream full-file writes to `1.0s` (and `.partial` writes to `3.0s`) while expanding Windows `os.replace` retry backoff to ~1.2s.
+- **True Interruptible Live Seek (`H6`):** Checked `.seek` signals mid-stream during SSE reception, immediately aborting and closing the HTTP stream (`SeekInterruptError`) when the viewer jumps far from the active batch (preserving received cues, skipping micro-patch for the abandoned scene, and starting a fast batch at the new position), paired with race-safe `.seek` writes in `main.lua`.
+- **Faster Time-To-First-Subtitle (TTFS) & Lighter `mpv`/`uosc` Loop (`M7`, `M8`):** Fast-polled IPC at `0.2s` until the first cue loads (then relaxed to `1.0s`), pre-warmed Python detection asynchronously after startup, shortened cache/IPC filenames to pure ASCII (`MAX_PATH` safe, with legacy `.partial` compatibility), and stopped calling `update_uosc_menu()` every second while the `uosc` menu is closed.
+
+### Translation Quality & Arabic Engine
+- **ASS Actor/Speaker Context, Gendered Glossary & 2-Cue Lookahead:** Passed non-generic ASS `Name` columns as optional `"s"` speaker hints in NDJSON, prompted compact `(م)`/`(ث)` gender tags in Arabic rolling glossaries, injected a 2-cue lookahead preview to improve split sentences across batch boundaries, and added an untranslated English echo guard in Arabic mode.
+- **Arabic Typography, BiDi & NDJSON Hardening (`M4`–`M6`):**
+  - Hardened `NDJSONStreamBuf` against `bool`/`float`/`dict` malformed fields, added multi-object/array/prose-prefix line recovery via `raw_decode()`, and split escaped `\n`/`\N` consistently in both SRT and ASS.
+  - Fixed `polish_arabic_lines()` negative-number dash corruption (`<b>-10</b>`), normalized stray Persian `ک`/`ی` → `ك`/`ي`, extended Arabic punctuation rules after digits/parentheses, preserved multi-line/wrapped `<b>`/`<u>`/`<s>` in `AssDocument.render()`, eliminated duplicate `{\an8}` in SRT, isolated compound Latin/numeric tokens (`USB-C`, `C++`, `3:00 PM`) with `LRE...PDF`, and guarded duplicate-timestamp partial resume collisions.
+  - Added `ass_arabic_font=auto` zero-dependency installed Arabic font auto-selection (Windows `winreg`, Linux `fc-list`, macOS font directories).
+
+### Maintenance & CI/CD
+- Removed ~190 lines of dead legacy v1 code (`run_translation_batches`, `take_cues`, `match_resumable_prefix`, `sanitize_ass_leading_overrides`, `ASS_LEADING_TAGS_RE`, `_parse_json_line`).
+- Upgraded GitHub Actions workflows to Node 24 (`actions/checkout@v6`, `actions/setup-python@v6`, `softprops/action-gh-release@v3`), added Python `3.13`, `install.sh`/`install.ps1` syntax validation, and `.sha256` release checksums.
+
 ## [v2.0.5] - 2026-12-28
 
 ### Fixed

@@ -37,6 +37,7 @@ batch_size=120
 #    `output_format=auto` outputs native `.ass` automatically when the source is `.ass`/`.ssa` (preserving anime styles & `\pos` signs),
 #    and `.srt` for all other sources. Options: `auto` | `srt` | `ass`
 #    `glossary_scope=folder` automatically shares character names & gender across episodes in the same folder. Options: `folder` | `file` | `off`
+#    `ass_arabic_font` overrides dialogue font in `.ass` output: leave empty to keep original, set a font name (e.g. `Cairo`), or set `auto` to pick the best installed Arabic font.
 output_format=auto
 glossary_scope=folder
 ass_arabic_font=
