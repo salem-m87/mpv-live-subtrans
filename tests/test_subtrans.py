@@ -2029,8 +2029,11 @@ class V210AuditAndFeatureTests(unittest.TestCase):
                         self.wfile.flush()
                         # On batch 1 after emitting cue #1, simulate user seeking to minute 2 (120,000 ms -> cue #12)!
                         if len(requested_batches) == 1 and idx == 0:
-                            ipc_holder[0].with_suffix(".progress.seek").write_text("120000", encoding="utf-8")
-                            _t.sleep(0.38)
+                            _t.sleep(0.05)
+                            subtrans.write_text_atomic(ipc_holder[0].with_suffix(".progress.seek"), "120000")
+                            _t.sleep(0.45)
+                        elif len(requested_batches) == 1 and idx < 4:
+                            _t.sleep(0.15)
                     self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):

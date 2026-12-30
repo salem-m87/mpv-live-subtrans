@@ -655,7 +655,13 @@ class IPCReporter:
             return None
         try:
             raw = self.seek_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if not raw:
+                # Guard against reading an empty file during a concurrent open/truncate on POSIX
+                time.sleep(0.015)
+                raw = self.seek_path.read_text(encoding="utf-8", errors="ignore").strip()
             self.seek_path.unlink(missing_ok=True)
+            if not raw:
+                return None
             val = int(float(raw))
             return max(0, val)
         except (OSError, ValueError):
