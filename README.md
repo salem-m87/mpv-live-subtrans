@@ -21,9 +21,9 @@
 
 | <img src="images/01-live-streaming.jpg" alt="Live translation completed with Gemini 4 Helium" width="100%"> | <img src="images/02-dual-subtitles.jpg" alt="Dual subtitles mode (Alt+t)" width="100%"> |
 | :---: | :---: |
-| *البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (<span dir="ltr">`Ctrl+t`</span>)* | *وضع الترجمة المزدوجة (<span dir="ltr">`Alt+t`</span>)* |
+| البث الفوري واكتمال الترجمة عبر <span dir="ltr">Gemini 4 Helium</span> (<span dir="ltr">`Ctrl+t`</span>) | وضع الترجمة المزدوجة (<span dir="ltr">`Alt+t`</span>) |
 
-<p align="center"><sub><i>ملاحظة: اللقطات ملتقطة بخط ترجمة عربي مخصّص في <code>mpv.conf</code> — Note: Demo captured with a custom Arabic subtitle font in <code>mpv.conf</code>.</i></sub></p>
+<p align="center"><sub>ملاحظة: اللقطات ملتقطة بخط ترجمة عربي مخصّص في <code>mpv.conf</code> — <i>Note: Demo captured with a custom Arabic subtitle font in <code>mpv.conf</code>.</i></sub></p>
 
 ---
 
@@ -54,7 +54,7 @@
 
 1. **مشغّل [mpv](https://mpv.io/)** بالإصدار <span dir="ltr">`0.36+`</span> أو أحدث (وجود واجهة `uosc` اختياري تماماً).
 2. **بيئة [Python](https://www.python.org/)** بالإصدار <span dir="ltr">`3.8+`</span> أو أحدث (أو أداة [`uv`](https://docs.astral.sh/uv/)) — المكتبة القياسية فقط.
-3. **أداة [FFmpeg](https://ffmpeg.org/)** *(مطلوبة فقط لاستخراج الترجمات المدمجة داخل حاويات الفيديو <span dir="ltr">`MKV/MP4`</span> أو تحويل صيغ <span dir="ltr">`.sub/.smi/.ttml`</span> النادرة محلياً أو عبر الروابط؛ **غير مطلوبة** لملفات وروابط <span dir="ltr">`.srt / .vtt / .ass / .ssa`</span>)*.
+3. **أداة [FFmpeg](https://ffmpeg.org/)** (مطلوبة فقط لاستخراج الترجمات المدمجة داخل حاويات الفيديو <span dir="ltr">`MKV/MP4`</span> أو تحويل صيغ <span dir="ltr">`.sub/.smi/.ttml`</span> النادرة محلياً أو عبر الروابط؛ **غير مطلوبة** لملفات وروابط <span dir="ltr">`.srt / .vtt / .ass / .ssa`</span>).
 4. **مفتاح <span dir="ltr">Gemini API</span>** مجاني من [Google AI Studio](https://aistudio.google.com/apikey) (أو مفتاح أي مزوّد متوافق).
 
 ---
@@ -90,13 +90,13 @@ curl -fsSL https://raw.githubusercontent.com/salem-m87/mpv-live-subtrans/main/in
 
 <br>
 
-1. أغلق مشغّل `mpv`، ثم حمّل أحدث حزمة جاهزة (<span dir="ltr">`.zip`</span>) من صفحة [الإصدارات (Releases / Latest)](../../releases/latest) *(أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع)*.
+1. أغلق مشغّل `mpv`، ثم حمّل أحدث حزمة جاهزة (<span dir="ltr">`.zip`</span>) من صفحة [الإصدارات (Releases / Latest)](../../releases/latest) (أو انسخ مجلد <span dir="ltr">`scripts/llm-subtrans`</span> من المستودع).
 2. فك الضغط مباشرة داخل مجلد إعدادات `mpv` الخاص بنظامك:
 
 | النظام | مسار مجلد إعدادات `mpv` |
 |---|---|
 | **نظام <span dir="ltr">Windows</span> (تثبيت عادي)** | <span dir="ltr">`%APPDATA%\mpv\`</span> |
-| **نظام <span dir="ltr">Windows</span> (نسخة محمولة <span dir="ltr">Portable</span>)** | <span dir="ltr">`<مجلد mpv>\portable_config\`</span> *(أو <span dir="ltr">`<مجلد mpv>\`</span> مباشرة)* |
+| **نظام <span dir="ltr">Windows</span> (نسخة محمولة <span dir="ltr">Portable</span>)** | <span dir="ltr">`<مجلد mpv>\portable_config\`</span> (أو <span dir="ltr">`<مجلد mpv>\`</span> مباشرة) |
 | **أنظمة <span dir="ltr">Linux / macOS</span>** | <span dir="ltr">`~/.config/mpv/`</span> |
 
 ليصبح هيكل الملفات داخل مجلد إعدادات `mpv` هكذا:
@@ -126,7 +126,7 @@ api_key=YOUR_GEMINI_API_KEY
 
 </div>
 
-> **بدائل آمنة بدون كتابة المفتاح في `.conf`:** يمكنك تعيين أحد متغيرات البيئة بالترتيب: <span dir="ltr">`LLM_SUBTRANS_API_KEY`</span> ثم <span dir="ltr">`GEMINI_API_KEY`</span> / <span dir="ltr">`GOOGLE_API_KEY`</span> / <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span>، أو تحديد مسار ملف نصي يحوي المفتاح عبر <span dir="ltr">`api_key_file=/path/to/key.txt`</span>. *(تنبيه أمني: تجنّب تمرير قيمة المفتاح الخام مباشرة عبر سطر أوامر `mpv` مثل <span dir="ltr">`--script-opts=llm_subtrans-api_key=...`</span> لأن نواة `mpv` تسجّل وسائط سطر الأوامر عند تفعيل <span dir="ltr">`--log-file`</span>؛ استخدم <span dir="ltr">`llm_subtrans.conf`</span> أو <span dir="ltr">`api_key_file`</span> بدلاً من ذلك).*
+> **بدائل آمنة بدون كتابة المفتاح في `.conf`:** يمكنك تعيين أحد متغيرات البيئة بالترتيب: <span dir="ltr">`LLM_SUBTRANS_API_KEY`</span> ثم <span dir="ltr">`GEMINI_API_KEY`</span> / <span dir="ltr">`GOOGLE_API_KEY`</span> / <span dir="ltr">`OPENAI_API_KEY`</span> / <span dir="ltr">`OPENROUTER_API_KEY`</span> / <span dir="ltr">`DEEPSEEK_API_KEY`</span> / <span dir="ltr">`GROQ_API_KEY`</span>، أو تحديد مسار ملف نصي يحوي المفتاح عبر <span dir="ltr">`api_key_file=/path/to/key.txt`</span>. (تنبيه أمني: تجنّب تمرير قيمة المفتاح الخام مباشرة عبر سطر أوامر `mpv` مثل <span dir="ltr">`--script-opts=llm_subtrans-api_key=...`</span> لأن نواة `mpv` تسجّل وسائط سطر الأوامر عند تفعيل <span dir="ltr">`--log-file`</span>؛ استخدم <span dir="ltr">`llm_subtrans.conf`</span> أو <span dir="ltr">`api_key_file`</span> بدلاً من ذلك).
 
 </details>
 
@@ -177,24 +177,24 @@ Ctrl+T script-binding llm_subtrans/open_menu
 
 | الخيار | الافتراضي | الوصف |
 |---|---|---|
-| <span dir="ltr">`api_key`</span> | *(فارغ — يقرأ من البيئة)* | مفتاح الـ API للمزوّد |
-| <span dir="ltr">`api_key_file`</span> | *(فارغ)* | مسار ملف خارجي يحوي المفتاح (بديل آمن دون وضع المفتاح الخام في سطر الأوامر) |
+| <span dir="ltr">`api_key`</span> | (فارغ — يقرأ من البيئة) | مفتاح الـ API للمزوّد |
+| <span dir="ltr">`api_key_file`</span> | (فارغ) | مسار ملف خارجي يحوي المفتاح (بديل آمن دون وضع المفتاح الخام في سطر الأوامر) |
 | <span dir="ltr">`dest_lang`</span> | <span dir="ltr">`Natural Cinematic Modern Standard Arabic (فصحى سينمائية سلسة)`</span> | اللغة والأسلوب المستهدف للترجمة |
-| <span dir="ltr">`target_lang_code`</span> | *(تلقائي مثل <span dir="ltr">`ar`</span>)* | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span> أو <span dir="ltr">`.ar.ass`</span>) |
+| <span dir="ltr">`target_lang_code`</span> | (تلقائي مثل <span dir="ltr">`ar`</span>) | رمز اللغة للاحقة الملف المحفوظ (<span dir="ltr">`.ar.srt`</span> أو <span dir="ltr">`.ar.ass`</span>) |
 | <span dir="ltr">`output_format`</span> | <span dir="ltr">`auto`</span> | صيغة الإخراج: <span dir="ltr">`auto`</span> (يُخرج <span dir="ltr">`.ass`</span> تلقائياً لمصادر الأنمي <span dir="ltr">`ASS/SSA`</span> و <span dir="ltr">`.srt`</span> لغيرها) أو <span dir="ltr">`srt`</span> أو <span dir="ltr">`ass`</span> |
 | <span dir="ltr">`glossary_scope`</span> | <span dir="ltr">`folder`</span> | نطاق مسرد الأسماء والجنس: <span dir="ltr">`folder`</span> (مشترك لحلقات نفس المجلد) أو <span dir="ltr">`file`</span> أو <span dir="ltr">`off`</span> |
-| <span dir="ltr">`ass_arabic_font`</span> | *(فارغ — خط النمط الأصلي)* | اسم خط عربي اختياري لأنماط الحوار في `.ass` (أو <span dir="ltr">`auto`</span> لاختيار أفضل خط عربي مثبّت تلقائياً) |
-| <span dir="ltr">`model`</span> | *(تلقائي: <span dir="ltr">`gemini-3-flash-preview`</span>)* | النموذج الأساسي للترجمة |
-| <span dir="ltr">`fallback_models`</span> | *(سلسلة نماذج Gemini التلقائية: `3 Flash`، `4 Helium`، `3.1 / 3.5 Flash-Lite`، `4 Hydrogen`)* | النماذج الاحتياطية بالترتيب مفصولة بفواصل `,` |
-| <span dir="ltr">`base_url`</span> | *(يُكتشف تلقائياً من بادئة المفتاح)* | رابط الخادم المتوافق مع OpenAI (لـ DeepSeek داخل `.conf` اضبط <span dir="ltr">`https://api.deepseek.com/v1`</span>؛ ولـ Ollama المحلي <span dir="ltr">`http://localhost:11434/v1`</span> بدون مفتاح) |
+| <span dir="ltr">`ass_arabic_font`</span> | (فارغ — خط النمط الأصلي) | اسم خط عربي اختياري لأنماط الحوار في `.ass` (أو <span dir="ltr">`auto`</span> لاختيار أفضل خط عربي مثبّت تلقائياً) |
+| <span dir="ltr">`model`</span> | (تلقائي: <span dir="ltr">`gemini-3-flash-preview`</span>) | النموذج الأساسي للترجمة |
+| <span dir="ltr">`fallback_models`</span> | (سلسلة نماذج Gemini التلقائية: `3 Flash`، `4 Helium`، `3.1 / 3.5 Flash-Lite`، `4 Hydrogen`) | النماذج الاحتياطية بالترتيب مفصولة بفواصل `,` |
+| <span dir="ltr">`base_url`</span> | (يُكتشف تلقائياً من بادئة المفتاح) | رابط الخادم المتوافق مع OpenAI (لـ DeepSeek داخل `.conf` اضبط <span dir="ltr">`https://api.deepseek.com/v1`</span>؛ ولـ Ollama المحلي <span dir="ltr">`http://localhost:11434/v1`</span> بدون مفتاح) |
 | <span dir="ltr">`first_batch_size`</span> | <span dir="ltr">`20`</span> | حجم الدفعة الأولى (وبعد القفز) لسرعة ظهور أول الأسطر خلال ثوانٍ |
 | <span dir="ltr">`batch_size`</span> | <span dir="ltr">`120`</span> | عدد الأسطر في كل دفعة لاحقة |
 | <span dir="ltr">`strip_sdh`</span> | <span dir="ltr">`yes`</span> | إزالة المؤثرات الصوتية <span dir="ltr">`[sighs]`</span> و <span dir="ltr">`(whispers)`</span> والشارات الموسيقية `♪` من الحوار (مع الحفاظ على لافتات الأنمي) |
 | <span dir="ltr">`polish_arabic`</span> | <span dir="ltr">`yes`</span> | تنعيم الترقيم العربي (<span dir="ltr">`؟`</span>، <span dir="ltr">`،`</span>، <span dir="ltr">`؛`</span>) والشرطات، إزالة النقطة المفردة آخر السطر، وتقسيم الأسطر المفردة الطويلة لسطرين متوازنين |
 | <span dir="ltr">`save_next_to_video`</span> | <span dir="ltr">`yes`</span> | حفظ الترجمة بجانب الفيديو (يتحول لمجلد الكاش تلقائياً إذا كان مجلد الفيديو للقراءة فقط) |
 | <span dir="ltr">`output_dir`</span> | <span dir="ltr">`~~/cache/llm_subtrans_subtitles`</span> | مجلد التخزين المؤقت وملفات الاستئناف والمسرد والنسخ الاحتياطية |
-| <span dir="ltr">`extra_prompt`</span> | *(فارغ)* | تعليمات إضافية تُلحق ببرومبت النظام |
-| <span dir="ltr">`python_bin`</span> / <span dir="ltr">`ffmpeg_bin`</span> | *(اكتشاف تلقائي)* | تحديد مسار مخصّص لـ Python أو `ffmpeg` إن لزم |
+| <span dir="ltr">`extra_prompt`</span> | (فارغ) | تعليمات إضافية تُلحق ببرومبت النظام |
+| <span dir="ltr">`python_bin`</span> / <span dir="ltr">`ffmpeg_bin`</span> | (اكتشاف تلقائي) | تحديد مسار مخصّص لـ Python أو `ffmpeg` إن لزم |
 | <span dir="ltr">`skip_env_check`</span> | <span dir="ltr">`no`</span> | تخطي فحص Python المبدئي عند تحديد <span dir="ltr">`python_bin`</span> يدوياً |
 | <span dir="ltr">`debug_log`</span> | <span dir="ltr">`no`</span> | كتابة سجل تشخيصي مُنقّح بالكامل (شاملاً التتبعات <span dir="ltr">Tracebacks</span>) في <span dir="ltr">`subtrans.debug.log`</span> داخل مجلد الكاش |
 
