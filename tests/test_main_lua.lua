@@ -201,7 +201,7 @@ local function run_test(name, fn)
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.1.0", "VERSION")
+    assert_eq(mod.VERSION, "2.1.1", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -385,7 +385,7 @@ run_test("test_uosc_menu_arabic_bidi_wrapping", function()
     local menu = mod.build_uosc_menu()
     assert_true(menu.title:sub(1, #rle) == rle, "menu title must start with RLE for libass RTL")
     assert_true(menu.title:sub(-#pdf) == pdf, "menu title must end with PDF")
-    assert_true(menu.title:find(lre .. "mpv-live-subtrans v2.1.0" .. pdf, 1, true) ~= nil, "Latin version must be isolated with LRE..PDF")
+    assert_true(menu.title:find(lre .. "mpv-live-subtrans v" .. mod.VERSION .. pdf, 1, true) ~= nil, "Latin version must be isolated with LRE..PDF")
     assert_true(menu.footnote:sub(1, #rle) == rle, "footnote must start with RLE")
 
     local found_dual = false
