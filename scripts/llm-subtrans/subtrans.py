@@ -52,7 +52,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -191,6 +191,7 @@ ARABIC_PREFERRED_FONTS: Tuple[str, ...] = (
     "Noto Sans Arabic",
     "Amiri",
     "Almarai",
+    "Dubai",
     "Tahoma",
     "Segoe UI",
     "Arial",
@@ -212,6 +213,15 @@ ASS_ALPHA_VALUE_RE = re.compile(r"^\\alpha&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_1A_VALUE_RE = re.compile(r"^\\1a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_3A_VALUE_RE = re.compile(r"^\\3a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_BORD_ZERO_RE = re.compile(r"^\\[xy]?bord0(?:\.0+)?$", re.IGNORECASE)
+ASS_FSP_TOKEN_RE = re.compile(r"^\\fsp[\d.-]*$", re.IGNORECASE)
+ASS_FE_TOKEN_RE = re.compile(r"^\\fe-?\d*$", re.IGNORECASE)
+ASS_SYMBOL_FONT_RE = re.compile(
+    r"(?:^symbol$|bookshelf\s*symbol|wingdings?|webdings?|zapf\s*dingbats?|\bdingbats?\b|"
+    r"\bmarlett\b|\bmt\s*extra\b|\bms\s*outlook\b|segoe\s*(?:mdl2|fluent\s*icons)|"
+    r"hololens\s*mdl2|font\s*awesome|fontawesome|icomoon|material\s*(?:icons|symbols)|"
+    r"\bsplatter\b|split\s*splat|\bornaments?\b)",
+    re.IGNORECASE,
+)
 ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
 )
@@ -1071,7 +1081,7 @@ def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
                 continue
             seg = seg.replace("\u06a9", "\u0643").replace("\u06cc", "\u064a")
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}])\?", "؟", seg)
-            seg = re.sub(rf"\?(?=\s*[{ARABIC_END_CHAR_CLASS}])", "؟", seg)
+            seg = re.sub(rf"(?<![A-Za-z])\?(?=[!؟\s]*[{ARABIC_END_CHAR_CLASS}])", "؟", seg)
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}\)\"»\d])\?(?=\s|$)", "؟", seg)
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}]),", "،", seg)
             seg = re.sub(rf"(?<=[{ARABIC_END_CHAR_CLASS}\)\"»\d]),(?=\s+[{ARABIC_END_CHAR_CLASS}])", "،", seg)
@@ -1092,6 +1102,25 @@ def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
                 "",
                 rejoined,
             )
+
+        # Fix LLM-reversed leading Arabic exclamation/question marks (`!مرحبا` -> `مرحبا!`, `؟أين` -> `أين؟`),
+        # deliberately excluding `.` / `...` so continuation ellipses (`...وبعد ذلك`) remain untouched.
+        m_rev = re.match(
+            rf"^(\s*(?:<(?:i|b|u|s)>\s*)*(?:-\s+)?)"
+            rf"([!؟]{{1,3}})\s*"
+            rf"((?:[«\"'\(]\s*)?[{ARABIC_END_CHAR_CLASS}].*?)"
+            rf"((?:\s*</(?:i|b|u|s)>)*\s*)$",
+            rejoined,
+            flags=re.IGNORECASE,
+        )
+        if m_rev:
+            lead_prefix, rev_punct, core_body, tail_tags = m_rev.groups()
+            core_stripped = core_body.rstrip()
+            if core_stripped.endswith(("!", "؟")):
+                rejoined = f"{lead_prefix}{core_stripped}{tail_tags}"
+            else:
+                rejoined = f"{lead_prefix}{core_stripped}{rev_punct}{tail_tags}"
+
         polished.append(rejoined)
 
     if allow_wrap and len(polished) == 1:
@@ -1541,6 +1570,45 @@ def is_ass_karaoke_tagged(segments: List[Tuple[str, str, int]]) -> bool:
     return False
 
 
+def is_ass_symbol_font(font_name: str) -> bool:
+    """True when a font name is a non-text symbol, dingbat, icon, or grunge brush font (e.g. `splatter`, `Wingdings`)."""
+    cleaned = (font_name or "").strip().lstrip("@")
+    if not cleaned:
+        return False
+    return bool(ASS_SYMBOL_FONT_RE.search(cleaned))
+
+
+def is_ass_symbol_font_event(
+    segments: List[Tuple[str, str, int]],
+    style_font: str = "",
+    style_font_map: Optional[Dict[str, str]] = None,
+) -> bool:
+    """True when every visible text segment in an ASS event renders in a known symbol/dingbat/grunge font."""
+    active_font = style_font
+    saw_symbol_text = False
+    for kind, content, scale in segments:
+        if kind == "tags":
+            for tok in split_ass_override_tokens(content[1:-1]):
+                low = tok.lower()
+                if low.startswith("\\fn"):
+                    fn_val = tok[3:].strip()
+                    active_font = fn_val if fn_val else style_font
+                elif low.startswith("\\r") and (len(tok) == 2 or not tok[2].isspace()):
+                    r_style = tok[2:].strip().lstrip("*").lower()
+                    if r_style and style_font_map is not None:
+                        active_font = style_font_map.get(r_style, style_font)
+                    else:
+                        active_font = style_font
+        elif kind == "text" and scale == 0:
+            visible = content.replace(r"\N", "").replace(r"\n", "").replace(r"\h", "").strip()
+            if not visible:
+                continue
+            if not is_ass_symbol_font(active_font):
+                return False
+            saw_symbol_text = True
+    return saw_symbol_text
+
+
 def _pick_collision_safe_mask_delims(plain_probe: str) -> Tuple[str, str]:
     for open_d, close_d in ASS_MASK_DELIMITERS:
         if open_d not in plain_probe and close_d not in plain_probe:
@@ -1550,6 +1618,7 @@ def _pick_collision_safe_mask_delims(plain_probe: str) -> Tuple[str, str]:
 
 def extract_ass_translatable_body(
     raw_text: str,
+    target_is_arabic: bool = False,
 ) -> Tuple[str, List[str], Dict[str, str], str]:
     """
     Splits an ASS event's raw Text column into:
@@ -1579,6 +1648,8 @@ def extract_ass_translatable_body(
                 for tok in tokens:
                     if ASS_KARAOKE_TAG_RE.match(tok):
                         continue
+                    if target_is_arabic and (ASS_FSP_TOKEN_RE.match(tok) or ASS_FE_TOKEN_RE.match(tok)):
+                        continue
                     if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
                         kept_p_block.append(tok)
                 if kept_p_block:
@@ -1590,6 +1661,8 @@ def extract_ass_translatable_body(
             inline_leading: List[str] = []
             for tok in tokens:
                 if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
+                    continue
+                if target_is_arabic and (ASS_FSP_TOKEN_RE.match(tok) or ASS_FE_TOKEN_RE.match(tok)):
                     continue
                 low_t = tok.lower()
                 if low_t in ("\\i1", "\\i0"):
@@ -1636,6 +1709,7 @@ def extract_ass_translatable_body(
     mid_tags: Dict[str, str] = {}
     out_parts: List[str] = []
     mask_idx = 0
+    open_fmt: Dict[str, int] = {"i": 0, "b": 0, "u": 0, "s": 0}
 
     for rel_i, (kind, content, scale) in enumerate(segments[body_start_idx:]):
         if kind == "comment":
@@ -1651,23 +1725,39 @@ def extract_ass_translatable_body(
         for tok in tokens:
             if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
                 continue
+            if target_is_arabic and (ASS_FSP_TOKEN_RE.match(tok) or ASS_FE_TOKEN_RE.match(tok)):
+                continue
             low = tok.lower()
             if low == "\\i1":
+                open_fmt["i"] += 1
                 html_pieces.append("<i>")
-            elif low == "\\i0":
+            elif low == "\\i0" or (low == "\\i" and open_fmt["i"] > 0):
+                if open_fmt["i"] > 0:
+                    open_fmt["i"] -= 1
                 html_pieces.append("</i>")
             elif low == "\\b1":
+                open_fmt["b"] += 1
                 html_pieces.append("<b>")
-            elif low == "\\b0":
+            elif low == "\\b0" or (low == "\\b" and open_fmt["b"] > 0):
+                if open_fmt["b"] > 0:
+                    open_fmt["b"] -= 1
                 html_pieces.append("</b>")
             elif low == "\\u1":
+                open_fmt["u"] += 1
                 html_pieces.append("<u>")
-            elif low == "\\u0":
+            elif low == "\\u0" or (low == "\\u" and open_fmt["u"] > 0):
+                if open_fmt["u"] > 0:
+                    open_fmt["u"] -= 1
                 html_pieces.append("</u>")
             elif low == "\\s1":
+                open_fmt["s"] += 1
                 html_pieces.append("<s>")
-            elif low == "\\s0":
+            elif low == "\\s0" or (low == "\\s" and open_fmt["s"] > 0):
+                if open_fmt["s"] > 0:
+                    open_fmt["s"] -= 1
                 html_pieces.append("</s>")
+            elif low in ("\\i", "\\b", "\\u", "\\s"):
+                continue
             elif rel_i > 0 and ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
                 other_tokens.append(tok)
         if other_tokens:
@@ -1775,8 +1865,9 @@ def resolve_ass_arabic_font(configured_font: str) -> str:
     return "Noto Sans Arabic"
 
 
-def _default_ass_header_lines(arabic_font: str) -> List[str]:
+def _default_ass_header_lines(arabic_font: str, target_is_arabic: bool = True) -> List[str]:
     font_name = arabic_font or "Arial"
+    enc_val = "-1" if target_is_arabic else "1"
     return [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -1790,7 +1881,7 @@ def _default_ass_header_lines(arabic_font: str) -> List[str]:
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Default,{font_name},58,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
-        "0,0,0,0,100,100,0,0,1,2.4,1.0,2,30,30,36,1",
+        f"0,0,0,0,100,100,0,0,1,2.4,1.0,2,30,30,36,{enc_val}",
         "",
     ]
 
@@ -1809,6 +1900,7 @@ def _upgrade_ass_style_line(
     style_cols: List[str],
     target_is_arabic: bool,
     arabic_font: str,
+    translated_styles: Optional[Set[str]] = None,
 ) -> str:
     if not style_cols or not line.lower().startswith("style:"):
         return line
@@ -1819,15 +1911,36 @@ def _upgrade_ass_style_line(
     col_idx = {c: i for i, c in enumerate(style_cols)}
     name_i = col_idx.get("name", 0)
     font_i = col_idx.get("fontname", -1)
+    spacing_i = col_idx.get("spacing", -1)
     enc_i = col_idx.get("encoding", -1)
 
-    if target_is_arabic and enc_i >= 0 and enc_i < len(parts):
-        if parts[enc_i] == "0":
-            parts[enc_i] = "1"
+    style_name_low = parts[name_i].lstrip("*").lower() if 0 <= name_i < len(parts) else ""
+    font_val = parts[font_i] if 0 <= font_i < len(parts) else ""
+    is_sym_font = is_ass_symbol_font(font_val)
+    is_translated = (
+        (style_name_low in translated_styles)
+        if translated_styles is not None
+        else (not bool(ASS_KARAOKE_STYLE_RE.search(style_name_low)) and not is_sym_font)
+    )
 
-    if arabic_font and font_i >= 0 and font_i < len(parts):
-        style_name_low = parts[name_i].lower() if name_i < len(parts) else ""
-        is_sign_style = any(k in style_name_low for k in ("sign", "ts", "typeset", "title", "op", "ed", "song", "kara"))
+    # Upgrade translated Arabic styles to Encoding=-1 (libass full Unicode BiDi across mid-line overrides
+    # like `{\i1}`, `{\b1}`, `{\c...}`) while leaving untouched passthrough & symbol-font styles intact.
+    if target_is_arabic and is_translated and not is_sym_font and 0 <= enc_i < len(parts):
+        parts[enc_i] = "-1"
+
+    # Zero inter-letter Spacing on translated Arabic styles so libass never breaks cursive Arabic joining
+    if target_is_arabic and is_translated and not is_sym_font and 0 <= spacing_i < len(parts):
+        try:
+            if float(parts[spacing_i]) != 0.0:
+                parts[spacing_i] = "0"
+        except ValueError:
+            pass
+
+    if arabic_font and is_translated and 0 <= font_i < len(parts) and not is_sym_font:
+        is_sign_style = any(
+            k in style_name_low
+            for k in ("sign", "ts", "typeset", "title", "op", "ed", "opening", "ending", "song", "kara")
+        )
         if not is_sign_style:
             parts[font_i] = arabic_font
 
@@ -1869,6 +1982,8 @@ class AssDocument:
         header_lines: List[str] = []
         section = ""
         style_cols: List[str] = []
+        style_entries: List[Tuple[int, str, List[str]]] = []
+        style_font_map: Dict[str, str] = {}
         format_cols: List[str] = []
         events_format_line = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         raw_events: List[Tuple[int, int, int, bool, str, str, str, List[str], str, str, str]] = []
@@ -1898,9 +2013,15 @@ class AssDocument:
                         style_cols = [c.strip().lower() for c in stripped[7:].split(",")]
                         header_lines.append(clean_raw)
                     elif stripped.lower().startswith("style:"):
-                        header_lines.append(
-                            _upgrade_ass_style_line(stripped, style_cols, target_is_arabic, resolved_font)
-                        )
+                        if style_cols:
+                            col_idx = {c: i for i, c in enumerate(style_cols)}
+                            s_parts = [p.strip() for p in stripped[6:].lstrip().split(",")]
+                            n_i = col_idx.get("name", 0)
+                            f_i = col_idx.get("fontname", -1)
+                            if 0 <= n_i < len(s_parts) and 0 <= f_i < len(s_parts):
+                                style_font_map[s_parts[n_i].lstrip("*").lower()] = s_parts[f_i]
+                        style_entries.append((len(header_lines), stripped, list(style_cols)))
+                        header_lines.append(stripped)
                     else:
                         header_lines.append(clean_raw)
                 else:
@@ -2006,7 +2127,18 @@ class AssDocument:
                 parsed_candidates.append(None)
                 continue
 
-            leading_tags, text_lines, mid_tags, pos_tag = extract_ass_translatable_body(raw_txt)
+            # Layer 4.5: Symbol / dingbat / grunge brush fonts (e.g. `splatter`, `Wingdings`, `Webdings`)
+            style_norm_low = style_val.lstrip("*").lower()
+            style_font_name = style_font_map.get(style_norm_low, "")
+            if is_ass_symbol_font_event(segments, style_font=style_font_name, style_font_map=style_font_map):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
+
+            leading_tags, text_lines, mid_tags, pos_tag = extract_ass_translatable_body(
+                raw_txt,
+                target_is_arabic=target_is_arabic,
+            )
             if not text_lines or is_ass_vector_drawing(text_lines):
                 passthrough_count += 1
                 parsed_candidates.append(None)
@@ -2033,6 +2165,12 @@ class AssDocument:
                 final_pos = pos_tag
 
             visible_plain = ASS_MASK_ANY_RE.sub("", HTML_TAG_RE.sub("", " ".join(final_lines)))
+            # Letter-less positioned/sign elements (e.g. `{\fscx3750}-` divider bars or pure numeric signs)
+            # need no LLM translation; preserve them verbatim as passthrough.
+            if (has_explicit_sign_pos or not is_dialog_style) and not any(ch.isalpha() for ch in visible_plain):
+                passthrough_count += 1
+                parsed_candidates.append(None)
+                continue
             visible_alnum = re.sub(r"[\W_]+", "", visible_plain)
             style_char_lens.setdefault(style_low, []).append(len(visible_alnum))
             if CJK_CHAR_RE.search(visible_plain):
@@ -2058,6 +2196,7 @@ class AssDocument:
 
         slots: List[AssEventSlot] = []
         cues: List[DialogueCue] = []
+        translated_styles: Set[str] = set()
         next_seq = 0
         deduped_frames = 0
         recent_sign_cues: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[int, int]] = {}
@@ -2098,6 +2237,7 @@ class AssDocument:
                 continue
 
             is_dialog_style = (style_low == "") or bool(ASS_DIALOGUE_STYLE_RE.search(style_low))
+            translated_styles.add(style_low.lstrip("*") if style_low else "default")
             has_explicit_sign_pos = bool(ASS_POS_OR_MOVE_RE.search(leading_tags)) or bool(
                 re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE)
             )
@@ -2155,6 +2295,15 @@ class AssDocument:
                 )
             )
 
+        for hdr_idx, raw_style_line, s_cols in style_entries:
+            header_lines[hdr_idx] = _upgrade_ass_style_line(
+                raw_style_line,
+                s_cols,
+                target_is_arabic,
+                resolved_font,
+                translated_styles=translated_styles,
+            )
+
         logging.info(
             "ASS parser: %d translatable cue(s) from %d event(s) (passthrough=%d, deduped_sign_frames=%d, fragmented_styles=%s).",
             len(cues),
@@ -2165,7 +2314,7 @@ class AssDocument:
         )
 
         if not any(ln.strip().lower() == "[script info]" for ln in header_lines):
-            header_lines = _default_ass_header_lines(resolved_font)
+            header_lines = _default_ass_header_lines(resolved_font, target_is_arabic=target_is_arabic)
 
         return cls(
             header_lines=header_lines,
@@ -2175,9 +2324,16 @@ class AssDocument:
         )
 
     @classmethod
-    def from_cues(cls, cues: List[DialogueCue], arabic_font: str = "") -> "AssDocument":
-        resolved_font = resolve_ass_arabic_font(arabic_font)
-        header_lines = _default_ass_header_lines(resolved_font)
+    def from_cues(
+        cls,
+        cues: List[DialogueCue],
+        arabic_font: str = "",
+        target_is_arabic: bool = True,
+    ) -> "AssDocument":
+        resolved_font = resolve_ass_arabic_font(arabic_font) if target_is_arabic else (
+            "" if arabic_font.strip().lower() == "auto" else arabic_font.strip()
+        )
+        header_lines = _default_ass_header_lines(resolved_font, target_is_arabic=target_is_arabic)
         events_fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         slots: List[AssEventSlot] = []
         for idx, cue in enumerate(cues, start=1):
@@ -4152,7 +4308,11 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                         reporter=reporter,
                     )
                 all_cues = list(filter_pure_dialogue_stream(raw_iter, strip_sdh=strip_sdh))
-                ass_doc = AssDocument.from_cues(all_cues, arabic_font=cfg.ass_arabic_font.strip())
+                ass_doc = AssDocument.from_cues(
+                    all_cues,
+                    arabic_font=cfg.ass_arabic_font.strip(),
+                    target_is_arabic=target_is_arabic,
+                )
 
     if effective_format != "ass":
         if cfg.subtitle_url:

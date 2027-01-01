@@ -2,6 +2,19 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.1.1] - 2027-01-01
+
+### Arabic ASS Engine & `libass` Typography Upgrades
+- **Full Unicode BiDi Across Mid-Line Overrides (`Encoding = -1` & `\fe` Strip):** Upgraded translated Arabic ASS styles (and `AssDocument.from_cues()`) to `Encoding = -1` (`libass` full UAX #9 BiDi mode across style runs) and stripped inline `\fe<n>` overrides in Arabic mode. Fixes `libass` word-order reversal and punctuation collisions on mid-line `{\i1}`, `{\b1}`, `{\u1}`, and `{\c...}` tags (e.g. `ماذا؟ {\i1}أنا{\i0}؟`) while leaving untouched passthrough and symbol-font styles intact.
+- **Zero Arabic Letter Disconnection (`Spacing = 0` & `\fsp` Strip):** Automatically zeroes non-zero `Spacing` on translated Arabic ASS styles (including `*Default`) and strips inline `\fsp` overrides when translating to Arabic so `libass` never breaks cursive Arabic letter joining, while preserving original `Spacing` and `\fsp` on untouched passthrough styles (`OP`/`ED`) and non-Arabic target languages.
+- **Bare ASS Closing Tags (`{\i}`, `{\b}`, `{\u}`, `{\s}`):** Handled shorthand ASS style-reset closing tags used across Crunchyroll official ASS tracks, eliminating malformed nested `<i>...<i>...</i></i>` tags.
+- **Symbol/Grunge Font & Letter-Less Sign Protection + Passthrough Style Font Guard:**
+  - Added Layer-4.5 stateful symbol/dingbat/grunge font detection (`splatter`, `Split Splat`, `Wingdings`, `Webdings`, `Symbol`, `Zapf Dingbats`, `FontAwesome`, `Ornaments`, etc.) checking both inline `\fn`/`\r` overrides and `[V4+ Styles]` `Fontname` so decorative brush/icon glyphs pass through untouched (without dropping single-character CJK signs or mixed icon+text lines).
+  - Passed letter-less positioned/sign elements (such as stretched divider lines `{\fscx3750}-` and pure numeric signs) through verbatim at zero LLM cost.
+  - Restricted `ass_arabic_font` style font replacement strictly to actually translated styles (`is_translated`) so untouched passthrough ending/opening styles (e.g. `Ending_02`) keep their embedded custom Blu-ray fonts.
+- **Reversed Leading Arabic Punctuation Fix & `Dubai` Font Priority:** Fixed LLM-emitted leading Arabic `!`/`؟`/`?!` marks in `polish_arabic_lines()` (preserving continuation ellipses `...`, standalone punctuation, and non-Arabic text), and added `Dubai` ahead of `Tahoma`/`Segoe UI`/`Arial` in `ARABIC_PREFERRED_FONTS`.
+- **Expanded Automated Regression Suite:** Expanded Python/mpv automated tests to **61 tests** covering `Encoding = -1`, `Spacing = 0`, `\fsp`/`\fe` stripping, bare `{\i}` closing tags, symbol fonts, letter-less signs, passthrough style font preservation, and reversed leading Arabic punctuation, validated end-to-end against a 12-episode Blu-ray ASS season (`GJM` + `Crunchyroll`).
+
 ## [v2.1.0] - 2026-12-30
 
 ### Security & Stability

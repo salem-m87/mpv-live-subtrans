@@ -961,10 +961,12 @@ class V200FeatureAndAuditTests(unittest.TestCase):
                 self.assertEqual(len(llm_seen_items), 2)
                 rendered = out_ass.read_text(encoding="utf-8-sig")
                 self.assertIn("PlayResX: 1920", rendered)
-                # Default dialogue style gets `Cairo` and Encoding upgraded 0 -> 1; SignTop keeps `Impact` and Encoding 0 -> 1
+                # Default dialogue style gets `Cairo` and Encoding upgraded 0 -> -1 (libass full Unicode BiDi);
+                # SignTop keeps `Impact` and Encoding upgraded 0 -> -1
                 self.assertIn("Style: Default,Cairo,62,", rendered)
-                self.assertTrue(any(ln.startswith("Style: Default,") and ln.endswith(",1") for ln in rendered.splitlines()))
+                self.assertTrue(any(ln.startswith("Style: Default,") and ln.endswith(",-1") for ln in rendered.splitlines()))
                 self.assertIn("Style: SignTop,Impact,50,", rendered)
+                self.assertTrue(any(ln.startswith("Style: SignTop,") and ln.endswith(",-1") for ln in rendered.splitlines()))
                 # Vector sign background box preserved intact
                 self.assertIn("m 0 0 l 200 0 200 60 0 60", rendered)
                 # Sign position & fade preserved on translated Arabic sign
@@ -1841,7 +1843,19 @@ class V205AssAuditAndRtlTests(unittest.TestCase):
         self.assertIn("<Enter>", rendered)
         self.assertNotIn(r"{\b0}", rendered, "Unbalanced lone </b> must never become ASS {\\b0}")
         self.assertIn(r"{\pos(100,200)\p1}m 0 0 l 10 10{\p0}" + subtrans.RLE + subtrans.RLM + "مرحباً بعد الأيقونة!" + subtrans.PDF, rendered)
-        self.assertIn(r"{\pbo-5\fsp2\blur2}", rendered)
+        # `\pbo-5` & `\blur2` are preserved, while `\fsp2` is stripped in Arabic mode so libass keeps letters joined
+        self.assertIn(r"{\pbo-5\blur2}", rendered)
+        self.assertNotIn(r"\fsp2", rendered)
+
+        # In non-Arabic mode, `\fsp2` remains untouched alongside `\pbo-5`
+        doc_en = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=False)
+        rendered_en = doc_en.render(
+            {3: subtrans.DialogueCue(3, doc_en.cues[2].time_line, ["Offset sign"])},
+            apply_rtl=False,
+            strip_sdh=True,
+            polish_arabic=False,
+        )
+        self.assertIn(r"{\pbo-5\fsp2\blur2}", rendered_en)
 
     def test_short_default_dialogue_not_deduplicated_and_rle_pdf_punctuation_9(self) -> None:
         ass_src = "\n".join(
@@ -2259,6 +2273,129 @@ class V210AuditAndFeatureTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_arabic_ass_spacing_zero_fsp_strip_symbol_fonts_and_dubai_font(self) -> None:
+        self.assertIn("Dubai", subtrans.ARABIC_PREFERRED_FONTS)
+        self.assertLess(
+            subtrans.ARABIC_PREFERRED_FONTS.index("Dubai"),
+            subtrans.ARABIC_PREFERRED_FONTS.index("Tahoma"),
+        )
+
+        ass_src = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "[V4+ Styles]",
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+                "Style: *Default,Lato Semibold,50,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,1.5,0,1,2,1,2,20,20,20,0",
+                "Style: Sign,Calibri,40,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,2,0,1,2,1,8,20,20,20,1",
+                "Style: OP_Romaji,Arial,36,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,3.5,0,1,2,1,8,20,20,20,1",
+                "Style: Ending_02,Nothing You Could Say Custom,80,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,90,3,0,1,5,0,2,60,60,60,1",
+                "Style: Grunge,Wingdings,60,&H00000000,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,4,0,1,0,0,5,0,0,0,2",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                # Translated dialogue with inline leading/mid-line `\fsp` and `\fe0`
+                r"Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\fe0\fsp1.5\blur1}Hello {\fe178\fsp-1\c&H00FFFF&}world!",
+                # Translated CJK single-char sign (must NOT be dropped!)
+                r"Dialogue: 0,0:00:03.00,0:00:05.00,Sign,,0,0,0,,{\pos(500,300)\fsp0.5}開",
+                # Passthrough OP karaoke style & Ending_02 style (keep original fonts, Spacing & Encoding)
+                r"Dialogue: 0,0:00:05.00,0:00:07.00,OP_Romaji,,0,0,0,,Yume wo misete",
+                r"Dialogue: 0,0:00:06.00,0:00:07.00,Ending_02,,0,0,0,,{\k40}Ending lyric",
+                # Passthrough inline symbol/grunge font (`splatter`)
+                r"Dialogue: 0,0:00:07.00,0:00:09.00,Sign,,0,0,0,,{\fnsplatter\c&H000000&\1a&HC0&\pos(1530,327)}S",
+                # Passthrough style-level symbol font (`Wingdings`)
+                r"Dialogue: 0,0:00:09.00,0:00:11.00,Grunge,,0,0,0,,J",
+                # Passthrough letter-less divider bar sign (`\fscx3750` stretched hyphen) and pure numeric sign
+                r"Dialogue: 0,0:00:10.00,0:00:11.00,Sign,,0,0,0,,{\an5\fscx3750\pos(1626,78)}-",
+                r"Dialogue: 0,0:00:10.50,0:00:11.00,Sign,,0,0,0,,{\pos(100,100)}2024",
+                # Mixed symbol icon + normal Arial text must STILL be translated
+                r"Dialogue: 0,0:00:11.00,0:00:13.00,Grunge,,0,0,0,,{\fnArial}Open Now",
+                # Bare ASS closing tags (`{\i}` used by Crunchyroll official ASS) must close cleanly without nesting
+                r"Dialogue: 0,0:00:14.00,0:00:16.00,Default,,0,0,0,,{\i1}Line one,{\i}\N{\i1}line two{\i}",
+            ]
+        )
+
+        doc_ar = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=True, arabic_font="Dubai")
+        # 4 cues sent to LLM (Default, CJK Sign `開`, mixed Arial line, bare `{\i}` line)
+        self.assertEqual(len(doc_ar.cues), 4)
+        self.assertEqual(doc_ar.cues[1].text_lines, ["開"])
+        self.assertEqual(doc_ar.cues[2].text_lines, ["Open Now"])
+        self.assertEqual(doc_ar.cues[3].text_lines, ["<i>Line one,</i>", "<i>line two</i>"])
+
+        header_by_style = {
+            ln.split(":", 1)[1].split(",", 1)[0].strip(): ln.split(":", 1)[1].split(",")
+            for ln in doc_ar.header_lines
+            if ln.startswith("Style:")
+        }
+        # Translated styles (`*Default`, `Sign`) have Spacing zeroed (`0`) and Encoding upgraded to `-1`
+        self.assertEqual(header_by_style["*Default"][13].strip(), "0")
+        self.assertEqual(header_by_style["*Default"][1].strip(), "Dubai")
+        self.assertEqual(header_by_style["*Default"][22].strip(), "-1")
+        self.assertEqual(header_by_style["Sign"][13].strip(), "0")
+        self.assertEqual(header_by_style["Sign"][22].strip(), "-1")
+        # Untouched passthrough styles keep original fonts, Spacing, and Encoding
+        self.assertEqual(header_by_style["OP_Romaji"][13].strip(), "3.5")
+        self.assertEqual(header_by_style["OP_Romaji"][22].strip(), "1")
+        self.assertEqual(header_by_style["Ending_02"][1].strip(), "Nothing You Could Say Custom")
+        self.assertEqual(header_by_style["Ending_02"][13].strip(), "3")
+        self.assertEqual(header_by_style["Ending_02"][22].strip(), "1")
+        self.assertEqual(header_by_style["Grunge"][1].strip(), "Wingdings")
+        self.assertEqual(header_by_style["Grunge"][13].strip(), "4")
+        self.assertEqual(header_by_style["Grunge"][22].strip(), "2")
+
+        tr_map = {
+            1: subtrans.DialogueCue(1, doc_ar.cues[0].time_line, ["مرحباً ⟦M0⟧بالعالم!"]),
+            2: subtrans.DialogueCue(2, doc_ar.cues[1].time_line, ["مفتوح"]),
+            3: subtrans.DialogueCue(3, doc_ar.cues[2].time_line, ["مفتوح الآن"]),
+            4: subtrans.DialogueCue(4, doc_ar.cues[3].time_line, ["<i>السطر الأول،</i>", "<i>السطر الثاني</i>"]),
+        }
+        rendered_ar = doc_ar.render(tr_map, apply_rtl=True, strip_sdh=True, polish_arabic=True)
+        # `\fsp` & `\fe` stripped from both leading and mid-line tags, while `\blur1` and `\c&H00FFFF&` remain
+        self.assertIn(r"{\blur1}", rendered_ar)
+        self.assertIn(r"{\c&H00FFFF&}", rendered_ar)
+        self.assertNotIn(r"\fsp", rendered_ar)
+        self.assertNotIn(r"\fe", rendered_ar)
+        # Symbol-font and letter-less divider/numeric sign lines preserved verbatim as passthrough
+        self.assertIn(r"{\fnsplatter\c&H000000&\1a&HC0&\pos(1530,327)}S", rendered_ar)
+        self.assertIn(",Grunge,,0,0,0,,J", rendered_ar)
+        self.assertIn(r"{\an5\fscx3750\pos(1626,78)}-", rendered_ar)
+        self.assertIn(r"{\pos(100,100)}2024", rendered_ar)
+
+        # `from_cues()` uses Encoding=-1 for Arabic and Encoding=1 for non-Arabic
+        fc_ar = subtrans.AssDocument.from_cues(doc_ar.cues[:1], target_is_arabic=True)
+        fc_es = subtrans.AssDocument.from_cues(doc_ar.cues[:1], target_is_arabic=False)
+        self.assertTrue(any(ln.startswith("Style: Default,") and ln.endswith(",-1") for ln in fc_ar.header_lines))
+        self.assertTrue(any(ln.startswith("Style: Default,") and ln.endswith(",1") for ln in fc_es.header_lines))
+
+        # Non-Arabic target preserves original Spacing, Encoding, `\fsp`, and `\fe`
+        doc_es = subtrans.AssDocument.from_ass_text(ass_src, strip_sdh=True, target_is_arabic=False)
+        es_styles = {
+            ln.split(":", 1)[1].split(",", 1)[0].strip(): ln.split(":", 1)[1].split(",")
+            for ln in doc_es.header_lines
+            if ln.startswith("Style:")
+        }
+        self.assertEqual(es_styles["*Default"][13].strip(), "1.5")
+        self.assertEqual(es_styles["*Default"][22].strip(), "0")
+        self.assertEqual(es_styles["Sign"][13].strip(), "2")
+        self.assertIn(r"\fsp1.5", doc_es.slots[0].leading_tags)
+        self.assertIn(r"\fe0", doc_es.slots[0].leading_tags)
+
+    def test_polish_arabic_fixes_reversed_leading_punctuation_safely(self) -> None:
+        self.assertEqual(subtrans.polish_arabic_lines(["!هذا مذهل"]), ["هذا مذهل!"])
+        self.assertEqual(subtrans.polish_arabic_lines(["؟أين تذهب"]), ["أين تذهب؟"])
+        self.assertEqual(subtrans.polish_arabic_lines(["?أين أنت"]), ["أين أنت؟"])
+        self.assertEqual(subtrans.polish_arabic_lines(["?!ماذا قلت"]), ["ماذا قلت؟!"])
+        self.assertEqual(subtrans.polish_arabic_lines(["<i>!لا أصدق ذلك</i>"]), ["<i>لا أصدق ذلك!</i>"])
+        self.assertEqual(subtrans.polish_arabic_lines(["- !انتظر لحظة", "- ؟أنت متأكد"]), ["- انتظر لحظة!", "- أنت متأكد؟"])
+        # Already terminated or lone trailing period combined with leading `!`
+        self.assertEqual(subtrans.polish_arabic_lines(["!يا إلهي."]), ["يا إلهي!"])
+        self.assertEqual(subtrans.polish_arabic_lines(["!مرحباً بك!"]), ["مرحباً بك!"])
+        # Never touch continuation ellipses, standalone punctuation, or non-Arabic text
+        self.assertEqual(subtrans.polish_arabic_lines(["...وبعد ذلك ذهبنا"]), ["...وبعد ذلك ذهبنا"])
+        self.assertEqual(subtrans.polish_arabic_lines(["..انتظر"]), ["..انتظر"])
+        self.assertEqual(subtrans.polish_arabic_lines(["؟!"]), ["؟!"])
+        self.assertEqual(subtrans.polish_arabic_lines(["!important"]), ["!important"])
+        self.assertEqual(subtrans.polish_arabic_lines(["Wait?! مرحباً"]), ["Wait?! مرحباً"])
 
 
 if __name__ == "__main__":
