@@ -20,7 +20,7 @@ $LangData = @{
     header_sub = (T "\u062A\u0631\u062C\u0645\u0629 \u0641\u0648\u0631\u064A\u0629 \u062D\u064A\u0629 \u0644\u0644\u0623\u0641\u0644\u0627\u0645 \u0648\u0627\u0644\u0645\u0633\u0644\u0633\u0644\u0627\u062A \u0648\u0627\u0644\u0623\u0646\u0645\u064A \u062F\u0627\u062E\u0644 mpv \u0628\u062F\u0648\u0646 \u0645\u0643\u062A\u0628\u0627\u062A \u062E\u0627\u0631\u062C\u064A\u0629")
     badge_fresh = (T "\u062A\u062B\u0628\u064A\u062A \u062C\u062F\u064A\u062F")
     badge_uptodate = (T "\u0645\u062D\u062F\u0651\u062B \u0644\u0622\u062E\u0631 \u0625\u0635\u062F\u0627\u0631 \u2713 (v{0})")
-    badge_update_avail = (T "\u062A\u062D\u062F\u064A\u062B \u0645\u062A\u0627\u062D: v{0} \u2190 {1}")
+    badge_update_avail = (T "\u062A\u062D\u062F\u064A\u062B \u0645\u062A\u0627\u062D: \u200Ev{0}\u200E \u200F\u2190\u200F \u200E{1}\u200E")
     badge_installed = (T "\u0645\u062B\u0628\u0651\u062A \u062D\u0627\u0644\u064A\u0627\u064B: v{0}")
     sec_dir = (T "1. \u0645\u062C\u0644\u062F \u0625\u0639\u062F\u0627\u062F\u0627\u062A mpv")
     browse = (T "\u0627\u0633\u062A\u0639\u0631\u0627\u0636...")
@@ -512,8 +512,13 @@ function Resolve-LatestReleaseDownload {
         $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoSlug/releases/latest" -Headers $headers -TimeoutSec 12
         $tag = $rel.tag_name
         $asset = $rel.assets | Where-Object { $_.name -like "mpv-live-subtrans-*.zip" } | Select-Object -First 1
+        $shaAsset = $rel.assets | Where-Object { $_.name -like "mpv-live-subtrans-*.zip.sha256" } | Select-Object -First 1
         if ($tag -and $asset) {
-            return @{ Tag = $tag; Url = $asset.browser_download_url }
+            return @{
+                Tag = $tag
+                Url = $asset.browser_download_url
+                ShaUrl = if ($shaAsset) { $shaAsset.browser_download_url } else { $null }
+            }
         }
     } catch {}
 
@@ -526,12 +531,40 @@ function Resolve-LatestReleaseDownload {
         $loc = $resp.Headers["Location"]
         if ($loc -and ($loc -match '/releases/tag/(v[^/?#]+)')) {
             $tag = $Matches[1]
-            return @{ Tag = $tag; Url = "https://github.com/$RepoSlug/releases/download/$tag/mpv-live-subtrans-$tag.zip" }
+            $zipUrl = "https://github.com/$RepoSlug/releases/download/$tag/mpv-live-subtrans-$tag.zip"
+            return @{ Tag = $tag; Url = $zipUrl; ShaUrl = "$zipUrl.sha256" }
         }
     } finally {
         $resp.Close()
     }
     throw "Could not resolve latest release archive from GitHub."
+}
+
+function Verify-ReleaseArchiveSha256([string]$zipPath, [string]$shaUrl) {
+    if (-not $shaUrl) { return }
+    $rawSha = $null
+    try {
+        $resp = Invoke-WebRequest -Uri $shaUrl -Headers @{ "User-Agent" = "mpv-live-subtrans-installer" } -UseBasicParsing -TimeoutSec 20
+        $rawSha = $resp.Content
+    } catch {
+        $statusCode = $null
+        if ($_.Exception.Response) {
+            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+        }
+        if ($statusCode -eq 404) { return }
+        throw "Failed to fetch SHA-256 checksum ($shaUrl): $($_.Exception.Message)"
+    }
+    if (-not $rawSha) { return }
+    $shaStr = if ($rawSha -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($rawSha) } else { [string]$rawSha }
+    if ($shaStr -match '([0-9a-fA-F]{64})') {
+        $expected = $Matches[1].ToLowerInvariant()
+        $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            throw "SHA-256 checksum mismatch! Expected $expected, got $actual."
+        }
+    } else {
+        throw "Invalid SHA-256 checksum format received from GitHub Releases."
+    }
 }
 
 function Show-DarkDialog([string]$titleText, [string]$bodyText, [string]$kind = "info", [bool]$yesNo = $false) {
@@ -962,7 +995,7 @@ function Sync-StateFromSelectedDir([bool]$loadCheckboxes) {
             $ctrl.ChkPolish.IsChecked = $polVal
             $ctrl.ChkAss.IsChecked = $assVal
             $ctrl.ChkGloss.IsChecked = $gloVal
-            $ctrl.ChkUosc.IsChecked = $uosc.Installed
+            $ctrl.ChkUosc.IsChecked = if ($script:InstalledVersion) { $uosc.HasButton } else { $uosc.Installed }
             $script:InitialOptState = @{
                 Sdh = $sdhVal
                 Polish = $polVal
@@ -1141,6 +1174,7 @@ $ctrl.BtnUninstall.Add_Click({
     $cacheSub = Join-Path $targetDir "cache\llm_subtrans_subtitles"
     if (Test-Path $scriptSub) { Remove-Item $scriptSub -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $cacheSub) { Remove-Item $cacheSub -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-UoscButtonIfPresent $targetDir | Out-Null
     Sync-StateFromSelectedDir $true
     $ctrl.LblStatus.Text = $d.uninst_done
     Show-DarkDialog $d.btn_uninstall $d.uninst_done "success" $false | Out-Null
@@ -1192,6 +1226,7 @@ $ctrl.BtnInstall.Add_Click({
         $ctrl.PrgBar.Value = 45
         [System.Windows.Forms.Application]::DoEvents()
         Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -Headers @{ "User-Agent" = "mpv-live-subtrans-installer" } -UseBasicParsing -TimeoutSec 45
+        Verify-ReleaseArchiveSha256 $tmpZip $relInfo.ShaUrl
 
         $ctrl.PrgBar.Value = 75
         $ctrl.LblStatus.Text = $d.extracting

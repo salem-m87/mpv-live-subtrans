@@ -17,7 +17,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `2.0.x` | ✅ Yes |
+| `2.1.x` | ✅ Yes |
 | `< 2.0.0` | ❌ Upgrade to `v2.0.0+` |
 
 ## Reporting a Vulnerability

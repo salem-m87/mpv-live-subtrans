@@ -30,6 +30,7 @@ local mock_state = {
     observed = {},
     messages = {},
     events = {},
+    bindings = {},
 }
 
 local function norm_slash(p)
@@ -136,7 +137,9 @@ local mock_mp = {
     register_script_message = function(name, fn) mock_state.messages[name] = fn end,
     register_event = function(name, fn) mock_state.events[name] = fn end,
     observe_property = function(name, _, fn) mock_state.observed[name] = fn end,
-    add_key_binding = function() end,
+    add_key_binding = function(key, name, fn)
+        mock_state.bindings[name] = { key = key, fn = fn }
+    end,
 }
 
 -- Resolve repository root relative to this test file
@@ -201,7 +204,7 @@ local function run_test(name, fn)
 end
 
 run_test("test_version_and_env_precedence", function()
-    assert_eq(mod.VERSION, "2.1.1", "VERSION")
+    assert_eq(mod.VERSION, "2.1.2", "VERSION")
     assert_eq(#mod.ENV_KEY_PRECEDENCE, 7, "ENV_KEY_PRECEDENCE length")
     assert_eq(mod.ENV_KEY_PRECEDENCE[1], "LLM_SUBTRANS_API_KEY", "env[1]")
     assert_eq(mod.ENV_KEY_PRECEDENCE[2], "GEMINI_API_KEY", "env[2]")
@@ -453,6 +456,143 @@ run_test("test_v210_ascii_ipc_readonly_dir_file_url_and_shutdown_H5_M2_M7_L3", f
     -- Restore props
     mock_state.props["path"] = "C:/Movies/Anime/Episode01.mkv"
     mock_state.props["filename/no-ext"] = "Episode01"
+end)
+
+run_test("test_v212_dual_sub_disabled_on_ass_and_allowed_on_srt", function()
+    -- 1. ASS active track -> Alt+t must NOT set secondary-sid and must show clear ASS OSD message
+    mod.options.output_format = "auto"
+    local tr_ass = { id = 1, type = "sub", lang = "eng", codec = "ass", external = false }
+    local tr_ar_ass = { id = 2, type = "sub", lang = "ar", codec = "ass", external = true, ["external-filename"] = "C:/Movies/Anime/Episode01.ar.ass" }
+    mock_state.native_props["track-list"] = { tr_ass, tr_ar_ass }
+    mock_state.native_props["current-tracks/sub"] = tr_ar_ass
+    mock_state.props["sid"] = 2
+    mock_state.props["secondary-sid"] = "no"
+    mock_state.last_osd = nil
+
+    assert_true(mod.is_current_context_ass(tr_ass), "ASS context must be detected")
+    mod.toggle_dual_subtitles()
+    assert_eq(mock_state.props["secondary-sid"], "no", "Alt+t must stay disabled on ASS tracks")
+    assert_true(mock_state.last_osd ~= nil and mock_state.last_osd.text:find("ASS", 1, true) ~= nil, "OSD must explain ASS dual-sub disable")
+
+    local menu_ass = mod.build_uosc_menu()
+    local dual_item = nil
+    local gloss_item = nil
+    for _, it in ipairs(menu_ass.items) do
+        if it.value and it.value[1] == "action" and it.value[2] == "dual" then dual_item = it end
+        if it.value and it.value[1] == "action" and it.value[2] == "clear_glossary" then gloss_item = it end
+    end
+    assert_true(dual_item ~= nil and dual_item.muted == true, "uosc dual item must be muted on ASS")
+    assert_true(dual_item.hint:find("ASS", 1, true) ~= nil, "uosc dual hint must mention ASS")
+    assert_true(gloss_item ~= nil, "uosc menu must include clear_glossary button when glossary_scope ~= off")
+
+    -- 2. Turning dual subtitles OFF must still work even on ASS
+    mock_state.props["secondary-sid"] = 1
+    mod.toggle_dual_subtitles()
+    assert_eq(mock_state.props["secondary-sid"], "no", "turning off already-active secondary-sid must still work")
+
+    -- 3. SRT active track -> Alt+t must enable secondary-sid cleanly
+    local tr_srt = { id = 1, type = "sub", lang = "eng", codec = "subrip", external = false }
+    local tr_ar_srt = { id = 2, type = "sub", lang = "ar", codec = "subrip", external = true, ["external-filename"] = "C:/Movies/Anime/Episode01.ar.srt" }
+    mock_state.native_props["track-list"] = { tr_srt, tr_ar_srt }
+    mock_state.native_props["current-tracks/sub"] = tr_ar_srt
+    mock_state.props["sid"] = 2
+    mock_state.props["secondary-sid"] = "no"
+    assert_true(not mod.is_current_context_ass(tr_srt), "SRT context must not be classified as ASS")
+    mod.toggle_dual_subtitles()
+    assert_eq(mock_state.props["secondary-sid"], 1, "Alt+t must enable secondary-sid on SRT tracks")
+    mock_state.props["secondary-sid"] = "no"
+end)
+
+run_test("test_v212_auto_discover_sibling_subs_folder", function()
+    local orig_readdir = mock_utils.readdir
+    local subs_dir = "C:/Movies/Anime/Subs"
+    mock_state.dirs[subs_dir] = true
+    mock_utils.readdir = function(dir, filter)
+        if norm_slash(dir) == subs_dir and filter == "files" then
+            return { "1_Arabic.srt", "2_English_SDH.srt", "3_English.srt", "notes.txt" }
+        end
+        return {}
+    end
+
+    -- Case A: Blu-ray PGS-only MKV -> must auto-discover clean `3_English.srt` from `Subs/`!
+    mod.options.strip_sdh = true
+    mock_state.native_props["track-list"] = {
+        { id = 1, type = "sub", lang = "eng", codec = "hdmv_pgs_subtitle", external = false },
+    }
+    mock_state.native_props["current-tracks/sub"] = mock_state.native_props["track-list"][1]
+    local chosen, note = mod.select_source_sub_track(nil)
+    assert_true(chosen ~= nil, "must discover external subtitle inside Subs/ folder")
+    assert_true(chosen.external == true, "discovered subtitle must be marked external")
+    assert_eq(norm_slash(chosen["external-filename"]), subs_dir .. "/3_English.srt", "must prefer clean English over SDH and skip Arabic")
+    assert_true(note ~= nil and note:find("Subs/3_English.srt", 1, true) ~= nil, "must return discovery note")
+
+    -- Case B: Zero embedded tracks -> also discovers from `Subs/`!
+    mock_state.native_props["track-list"] = {}
+    mock_state.native_props["current-tracks/sub"] = nil
+    local chosen2 = mod.select_source_sub_track(nil)
+    assert_true(chosen2 ~= nil and norm_slash(chosen2["external-filename"]) == subs_dir .. "/3_English.srt", "empty track-list must also scan Subs/")
+
+    mock_utils.readdir = orig_readdir
+    mock_state.dirs[subs_dir] = nil
+end)
+
+run_test("test_v212_readonly_cache_precedence_and_secret_redaction_M4_L5", function()
+    -- M4: Read-only folder with stale .ar.srt AND fresh cached .ar.srt -> cache must win on read!
+    mod.options.save_next_to_video = true
+    mod.options.output_format = "srt"
+    local ro_dir = "Z:/ReadOnlyNAS"
+    local ro_vid = ro_dir .. "/Film.mkv"
+    local ro_sub = ro_dir .. "/Film.ar.srt"
+    mock_state.dirs[ro_dir] = true
+    mock_state.files[ro_sub] = true
+    mock_state.props["path"] = ro_vid
+    mock_state.props["filename/no-ext"] = "Film"
+    local tr_srt = { id = 1, type = "sub", lang = "eng", codec = "subrip", external = false }
+
+    local write_out = mod.compute_target_paths(tr_srt, 1, true)
+    assert_true(norm_slash(write_out):find("C:/Cache/", 1, true) == 1, "write target must be in cache")
+    -- Before cached file exists, read returns read-only folder's file
+    assert_eq(norm_slash(mod.compute_target_paths(tr_srt, nil, false)), ro_sub, "read without cache returns ro_sub")
+    -- Once cached file exists, read prefers cached copy over stale read-only subtitle!
+    mock_state.files[norm_slash(write_out)] = true
+    assert_eq(norm_slash(mod.compute_target_paths(tr_srt, nil, false)), norm_slash(write_out), "cached retranslation must take precedence over stale read-only file")
+
+    mock_state.files[norm_slash(write_out)] = nil
+    mock_state.files[ro_sub] = nil
+    mock_state.dirs[ro_dir] = nil
+    mock_state.props["path"] = "C:/Movies/Anime/Episode01.mkv"
+    mock_state.props["filename/no-ext"] = "Episode01"
+
+    -- L5: redact_secret_text scrubs tokens in stderr fallback
+    local scrubbed = mod.redact_secret_text("ERR Bearer mytok123 AIzaSySecret12345 sk-proj-9999 gsk_abc123 AQ.xyz.123")
+    assert_true(scrubbed:find("mytok123", 1, true) == nil, "Bearer scrubbed")
+    assert_true(scrubbed:find("AIzaSySecret", 1, true) == nil, "AIza scrubbed")
+    assert_true(scrubbed:find("sk-proj-9999", 1, true) == nil, "sk- scrubbed")
+    assert_true(scrubbed:find("gsk_abc123", 1, true) == nil, "gsk_ scrubbed")
+    assert_true(scrubbed:find("AQ.xyz.123", 1, true) == nil, "AQ. scrubbed")
+
+    -- Optional unbound script-binding `llm_subtrans/clear_glossary` registered with OSD feedback
+    local cg_bind = mock_state.bindings["clear_glossary"]
+    assert_true(cg_bind ~= nil and cg_bind.key == nil and type(cg_bind.fn) == "function", "clear_glossary must be registered as an unbound script-binding")
+    local orig_async = mock_mp.command_native_async
+    local orig_cmd = mock_mp.command_native
+    mock_mp.command_native = function(cmd)
+        if type(cmd) == "table" and cmd.name == "subprocess" then
+            return { status = 0, stdout = "C:/Python/python.exe\n" }
+        end
+        return orig_cmd(cmd)
+    end
+    mock_mp.command_native_async = function(cmd, cb)
+        local joined = table.concat(cmd.args or {}, " ")
+        assert_true(joined:find("--clear-glossary", 1, true) ~= nil, "binding must invoke subtrans.py --clear-glossary")
+        if cb then cb(true, { status = 0, stdout = "CLEARED\n" }) end
+        return {}
+    end
+    mock_state.last_osd = nil
+    cg_bind.fn()
+    mock_mp.command_native_async = orig_async
+    mock_mp.command_native = orig_cmd
+    assert_true(mock_state.last_osd ~= nil and mock_state.last_osd.text:find("تم مسح مسرد المجلد الحالي", 1, true) ~= nil, "clear_glossary must emit OSD confirmation")
 end)
 
 if tests_failed > 0 then

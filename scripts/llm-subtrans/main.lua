@@ -1,8 +1,8 @@
 -- mpv-live-subtrans — Live Streaming AI Subtitle Translator for mpv (main.lua)
--- Version: 2.1.1
+-- Version: 2.1.2
 -- License: MIT
 --
--- Key v2.0 features:
+-- Key v2 features:
 --   1. Seek-Aware Live Priority: passes current `time-pos` and live `seek` signals to `subtrans.py`
 --      so subtitles appear immediately at the current scene and backfill earlier scenes automatically.
 --   2. Native ASS/SSA Auto Mode (`output_format=auto`): preserves anime styles, layers, vector signs,
@@ -17,7 +17,7 @@ local utils = require("mp.utils")
 local msg = require("mp.msg")
 local mp_options = require("mp.options")
 
-local VERSION = "2.1.1"
+local VERSION = "2.1.2"
 local SCRIPT_NAME = mp.get_script_name() or "llm_subtrans"
 local CONF_NAME = "llm_subtrans"
 
@@ -53,7 +53,7 @@ local options = {
     strip_sdh = true,
     polish_arabic = true,
     glossary_scope = "folder",
-    ass_arabic_font = "",
+    ass_arabic_font = "auto",
     extra_prompt = "",
     skip_env_check = false,
     debug_log = false,
@@ -135,7 +135,7 @@ local ASS_COLOR_GREEN = "{\\c&H99FF88&}"
 local ASS_COLOR_AMBER = "{\\c&H55CCFF&}"
 local RLM_UTF8 = "\226\128\143" -- U+200F Right-to-Left Mark (Lua 5.1/LuaJIT safe)
 local RLE_UTF8 = "\226\128\171" -- U+202B Right-to-Left Embedding (forces RTL base level in libass/uosc)
-local LRE_UTF8 = "\226\128\170" -- U+202A Left-to-Right Embedding (isolates Latin tokens like Ctrl+t / v2.0.4)
+local LRE_UTF8 = "\226\128\170" -- U+202A Left-to-Right Embedding (isolates Latin tokens like Ctrl+t / v2.1.2)
 local PDF_UTF8 = "\226\128\172" -- U+202C Pop Directional Formatting
 
 local function rtl_ui(text)
@@ -152,6 +152,17 @@ end
 
 local function osd_ar(msg_text, duration)
     mp.osd_message("LLM SubTrans: " .. rtl_ui(msg_text), duration or 3.5)
+end
+
+local function redact_secret_text(text)
+    local s = tostring(text or "")
+    if s == "" then return "" end
+    s = s:gsub("Bearer%s+%S+", "Bearer [REDACTED]")
+    s = s:gsub("AIza[%w_%-]+", "[REDACTED]")
+    s = s:gsub("AQ%.[%w_%-%.]+", "[REDACTED]")
+    s = s:gsub("sk%-[%w_%-]+", "[REDACTED]")
+    s = s:gsub("gsk_[%w_%-]+", "[REDACTED]")
+    return s
 end
 
 local function detect_is_windows()
@@ -1004,9 +1015,118 @@ local function score_source_track(tr, current_sid)
     return s
 end
 
+local function discover_sibling_folder_subtitle(raw_video_path)
+    local resolved_video = resolve_local_path(raw_video_path or "")
+    if resolved_video == "" or is_url(resolved_video) then
+        return nil, nil
+    end
+    local vid_dir, vid_name = utils.split_path(resolved_video)
+    if not vid_dir or vid_dir == "" then
+        return nil, nil
+    end
+    local vid_stem = (vid_name or ""):gsub("%.[^%.]+$", "")
+    local vid_stem_low = vid_stem:lower()
+
+    local folder_names = { "Subs", "Subtitles", "subs", "subtitles" }
+    local search_dirs = {}
+    local seen_dirs = {}
+    local function add_dir(d, rel_prefix)
+        if not d or d == "" then return end
+        local key = normalize_path_for_compare(d)
+        if not seen_dirs[key] and dir_exists(d) then
+            seen_dirs[key] = true
+            search_dirs[#search_dirs + 1] = { path = d, label = rel_prefix }
+        end
+    end
+
+    for _, fn in ipairs(folder_names) do
+        local sub_root = utils.join_path(vid_dir, fn)
+        add_dir(sub_root, fn)
+        if vid_stem ~= "" then
+            add_dir(utils.join_path(sub_root, vid_stem), fn .. "/" .. vid_stem)
+        end
+    end
+    if #search_dirs == 0 then
+        return nil, nil
+    end
+
+    local best_track = nil
+    local best_score = -500
+    local best_rel = nil
+    local ext_to_codec = {
+        srt = "subrip",
+        ass = "ass",
+        ssa = "ssa",
+        vtt = "webvtt",
+        sub = "sub",
+        smi = "sami",
+        sami = "sami",
+        ttml = "ttml",
+        dfxp = "ttml",
+    }
+
+    for _, entry in ipairs(search_dirs) do
+        local files = utils.readdir(entry.path, "files")
+        if type(files) == "table" then
+            table.sort(files)
+            for _, fname in ipairs(files) do
+                local ext = (fname:match("%.([^%.\\/]+)$") or ""):lower()
+                if SUPPORTED_EXT_SUBS[ext] then
+                    local stem_no_ext = fname:gsub("%.[^%.]+$", "")
+                    local low_name = stem_no_ext:lower()
+                    local lang_hint = ""
+                    local dot_lang = low_name:match("%.([a-z][a-z][a-z]?)$")
+                    if dot_lang then
+                        lang_hint = dot_lang
+                    elseif low_name:find("english", 1, true) or low_name:match("[^a-z]eng$") or low_name:match("^eng[^a-z]") or low_name == "eng" then
+                        lang_hint = "eng"
+                    elseif low_name:find("arabic", 1, true) or low_name:match("[^a-z]ara$") or low_name == "ara" or low_name:match("[^a-z]ar$") then
+                        lang_hint = "ar"
+                    end
+                    local full_path = utils.join_path(entry.path, fname)
+                    local synth = {
+                        id = -1,
+                        type = "sub",
+                        external = true,
+                        ["external-filename"] = full_path,
+                        codec = ext_to_codec[ext] or ext,
+                        lang = lang_hint,
+                        title = stem_no_ext,
+                        _embedded_sub_idx = -1,
+                        _auto_discovered_subs = true,
+                    }
+                    if not is_target_lang_track(synth) then
+                        local sc = score_source_track(synth, nil)
+                        if vid_stem_low ~= "" and low_name:find(vid_stem_low, 1, true) then
+                            sc = sc + 60
+                        end
+                        if ext == "ass" or ext == "ssa" or ext == "srt" then
+                            sc = sc + 10
+                        end
+                        if sc > best_score then
+                            best_score = sc
+                            best_track = synth
+                            best_rel = entry.label .. "/" .. fname
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if best_track then
+        return best_track, "تم اكتشاف ترجمة تلقائياً في مجلد " .. best_rel
+    end
+    return nil, nil
+end
+
 local function select_source_sub_track(preferred_sid)
     local subs = get_indexed_sub_tracks()
     if #subs == 0 then
+        local sibling_tr, sibling_note = discover_sibling_folder_subtitle(mp.get_property("path"))
+        if sibling_tr then
+            return sibling_tr, sibling_note
+        end
         return nil, "لا يوجد أي مسار ترجمة في هذا الفيديو"
     end
 
@@ -1057,6 +1177,12 @@ local function select_source_sub_track(preferred_sid)
         return best, info_note
     end
 
+    -- Fallback: scan sibling `Subs/` or `Subtitles/` folders when embedded tracks are PGS-only or target-lang only
+    local sibling_tr, sibling_note = discover_sibling_folder_subtitle(mp.get_property("path"))
+    if sibling_tr then
+        return sibling_tr, sibling_note
+    end
+
     if saw_pgs then
         return nil, "الفيلم يحتوي على ترجمة صورية فقط (Blu-ray PGS/VobSub) — أضف ملف .srt خارجي"
     end
@@ -1105,18 +1231,26 @@ local function compute_target_paths(sub_track, run_id, for_write)
     end
 
     local out_path
+    local cached_out = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
     if options.save_next_to_video and resolved_video ~= "" and not is_url(resolved_video) then
         local dir, _ = utils.split_path(resolved_video)
         local candidate_out = utils.join_path(dir, base_no_ext .. ext_suffix)
-        -- For write operations (translating/retranslating), require writable dir so read-only folders never crash (H5)
-        if is_dir_writable(dir) or ((not for_write) and file_exists(candidate_out)) then
+        local dir_writable = is_dir_writable(dir)
+        -- For write operations, require writable dir so read-only folders never crash (H5).
+        -- For read operations on a read-only folder, prefer an existing cached translation if present
+        -- (so retranslations written to cache are never shadowed by stale read-only subtitles) (M4).
+        if dir_writable then
+            out_path = candidate_out
+        elseif (not for_write) and file_exists(candidate_out) and not file_exists(cached_out) then
             out_path = candidate_out
         else
-            msg.warn("Video directory is read-only; saving translated subtitle in cache:", cache_dir)
-            out_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
+            if for_write then
+                msg.warn("Video directory is read-only; saving translated subtitle in cache:", cache_dir)
+            end
+            out_path = cached_out
         end
     else
-        out_path = utils.join_path(cache_dir, safe_base .. "." .. path_hash .. ext_suffix)
+        out_path = cached_out
     end
 
     -- When checking without an active source track, also recognize an existing `.ass` or `.srt` translation
@@ -1283,6 +1417,26 @@ end
 -- Main Streaming Translation Controller (Seek-Aware + Smart Resume + Live IPC)
 -- ---------------------------------------------------------------------------
 
+local function get_legacy_partial_paths(partial_path, raw_video_path)
+    local legacy_partial_path = (partial_path or ""):gsub("%.[a-z]+%.partial$", ".partial")
+    local raw_vid = resolve_local_path(raw_video_path or mp.get_property("path") or "")
+    local legacy_base = (mp.get_property("filename/no-ext") or "translated"):gsub('[<>:"/\\|?*]', "_")
+    local legacy_hash = short_hash(normalize_path_for_compare(raw_vid ~= "" and raw_vid or legacy_base))
+    local legacy_v1_cache = utils.join_path(
+        mp.command_native({ "expand-path", options.output_dir }),
+        "." .. legacy_base .. "." .. legacy_hash .. ".partial"
+    )
+    return legacy_partial_path, legacy_v1_cache
+end
+
+local function has_incomplete_partial(out_path, partial_path, raw_video_path)
+    if not out_path or not file_exists(out_path) then
+        return false
+    end
+    local legacy_partial_path, legacy_v1_cache = get_legacy_partial_paths(partial_path, raw_video_path)
+    return file_exists(partial_path) or file_exists(legacy_partial_path) or file_exists(legacy_v1_cache)
+end
+
 local function cancel_active_translation()
     if not running then return end
     if cancelling then
@@ -1297,9 +1451,16 @@ local function cancel_active_translation()
     if active_ipc_path then
         write_cancel_signal(active_ipc_path)
     end
-    if py_handle ~= nil then
+    local handle_to_abort = py_handle
+    if handle_to_abort ~= nil then
         msg.info("Cancelling subtrans.py")
-        mp.abort_async_command(py_handle)
+        -- Brief 150ms cooperative window lets subtrans.py flush its latest checkpoint & stop ffmpeg cleanly
+        -- before hard process abort (H3).
+        mp.add_timeout(0.15, function()
+            if py_handle == handle_to_abort and handle_to_abort ~= nil then
+                mp.abort_async_command(handle_to_abort)
+            end
+        end)
     end
 end
 
@@ -1328,17 +1489,8 @@ local function llm_subtrans_translate(opts_override)
     local pre_track = select_source_sub_track(opts_override.preferred_sid)
     local pre_out_path, _, pre_partial_path = compute_target_paths(pre_track, nil)
     -- Also check legacy v1/v2 `.partial` filenames so upgrading mid-movie resumes smoothly
-    local legacy_partial_path = pre_partial_path:gsub("%.[a-z]+%.partial$", ".partial")
-    local raw_vid_for_legacy = resolve_local_path(raw_video_path)
-    local legacy_base = (mp.get_property("filename/no-ext") or "translated"):gsub('[<>:"/\\|?*]', "_")
-    local legacy_hash = short_hash(normalize_path_for_compare(raw_vid_for_legacy ~= "" and raw_vid_for_legacy or legacy_base))
-    local legacy_v1_cache = utils.join_path(
-        mp.command_native({ "expand-path", options.output_dir }),
-        "." .. legacy_base .. "." .. legacy_hash .. ".partial"
-    )
-    local is_incomplete_partial = file_exists(pre_out_path) and (
-        file_exists(pre_partial_path) or file_exists(legacy_partial_path) or file_exists(legacy_v1_cache)
-    )
+    local legacy_partial_path, legacy_v1_cache = get_legacy_partial_paths(pre_partial_path, raw_video_path)
+    local is_incomplete_partial = has_incomplete_partial(pre_out_path, pre_partial_path, raw_video_path)
     local force_restart = opts_override.force_restart == true
 
     if not force_restart and not opts_override.resume and file_exists(pre_out_path) and not is_incomplete_partial then
@@ -1661,7 +1813,7 @@ local function llm_subtrans_translate(opts_override)
             if panic then
                 return finish_run(panic)
             end
-            local stderr_tail = (result and result.stderr or ""):match("([^\r\n]+)%s*$") or ""
+            local stderr_tail = redact_secret_text((result and result.stderr or ""):match("([^\r\n]+)%s*$") or "")
             return finish_run("توقف المحرك (" .. tostring(result and result.status) .. ") " .. stderr_tail)
         end
 
@@ -1691,6 +1843,7 @@ local function llm_subtrans_translate(opts_override)
     local FAST_CHECK_INTERVAL_SECS = 0.2
     local STEADY_CHECK_INTERVAL_SECS = 1.0
     local last_reload_done = 0
+    local last_reload_time = mp.get_time()
     local relaxed_to_steady = false
 
     local function poll_ipc_progress()
@@ -1710,16 +1863,19 @@ local function llm_subtrans_translate(opts_override)
         local phase = progress["phase"] or "streaming"
         local status_ar = progress["status_ar"] or ""
 
-        -- Reload monotonically based on `done_count` so BOTH forward seek streaming AND background backfill reload live!
+        -- Reload monotonically based on `done_count` (or every 2s on slow models) so BOTH forward seek & backfill reload live!
         if done_count > last_reload_done then
+            local now_t = mp.get_time()
             local loaded_id = find_loaded_track_by_file(out_path)
             if not loaded_id and file_exists(out_path) then
                 msg.info("Activating streamed translated subtitle:", out_path)
                 mp.commandv("sub-add", out_path, "select", track_display_title, lang_code)
                 last_reload_done = done_count
-            elseif loaded_id and ((done_count - last_reload_done >= 4) or phase ~= "streaming") then
+                last_reload_time = now_t
+            elseif loaded_id and ((done_count - last_reload_done >= 4) or ((now_t - last_reload_time) >= 2.0) or phase ~= "streaming") then
                 mp.commandv("sub-reload", tostring(loaded_id))
                 last_reload_done = done_count
+                last_reload_time = now_t
             end
 
             -- Once first cue is loaded on screen, relax fast 0.2s TTFS polling to steady 1.0s
@@ -1773,6 +1929,21 @@ end
 -- Dual Subtitles, SDH Filter Toggle & Model Switcher
 -- ---------------------------------------------------------------------------
 
+local function is_current_context_ass(sub_track)
+    local cur_sub = mp.get_property_native("current-tracks/sub")
+    if cur_sub and is_ass_source_track(cur_sub) then
+        return true
+    end
+    if active_translated_path and active_translated_path:lower():match("%.ass$") then
+        return true
+    end
+    local tr = sub_track or select_source_sub_track(nil)
+    if tr and resolve_effective_output_format(tr) == "ass" then
+        return true
+    end
+    return trim(options.output_format):lower() == "ass"
+end
+
 local function toggle_dual_subtitles()
     local sec = mp.get_property("secondary-sid")
     if sec and sec ~= "no" then
@@ -1782,15 +1953,23 @@ local function toggle_dual_subtitles()
         return
     end
 
+    local tr = select_source_sub_track(nil)
+    if is_current_context_ass(tr) then
+        osd_ar("الترجمة المزدوجة (Alt+t) غير مدعومة مع صيغة ASS لتجنّب تراكب النصوص — استعمل وضع SRT عند الحاجة", 4.5)
+        update_uosc_menu()
+        return
+    end
+
     local src_id = source_sub_sid
-    if not src_id then
-        local tr = select_source_sub_track(nil)
-        if tr then src_id = tr.id end
+    if not src_id or src_id < 0 then
+        if tr and tr.id and tr.id > 0 then
+            src_id = tr.id
+        end
     end
 
     local cur_sid = tonumber(mp.get_property("sid"))
-    if not src_id then
-        osd_ar("لا يوجد مسار مصدر لتفعيله كترجمة ثانوية", 3.5)
+    if not src_id or src_id < 0 then
+        osd_ar("لا يوجد مسار مصدر مدمج لتفعيله كترجمة ثانوية", 3.5)
         return
     end
     if src_id == cur_sid then
@@ -1801,6 +1980,63 @@ local function toggle_dual_subtitles()
     mp.set_property_number("secondary-sid", src_id)
     osd_ar("تم تفعيل الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)", 3.5)
     update_uosc_menu()
+end
+
+local function clear_current_glossary()
+    local raw_video_path = mp.get_property("path") or ""
+    if raw_video_path == "" then
+        osd_ar("لا يوجد فيديو قيد التشغيل لتحديد مجلد المسرد", 3)
+        return
+    end
+    local py_args = get_python_exec_args()
+    if py_args == nil then
+        osd_ar("تعذّر العثور على Python 3.8+ لمسح المسرد", 3.5)
+        return
+    end
+    local script_dir = mp.get_script_directory()
+    if not script_dir then return end
+    local py_script = utils.join_path(script_dir, "subtrans.py")
+    local tr = select_source_sub_track(nil)
+    local out_path, ipc_path = compute_target_paths(tr, nil, false)
+    local video_url = resolve_local_path(raw_video_path)
+    local ext_sub_url = (tr and tr.external) and resolve_local_path(tr["external-filename"] or "") or ""
+    local scope = trim(options.glossary_scope):lower()
+    if scope ~= "folder" and scope ~= "file" and scope ~= "off" then
+        scope = "folder"
+    end
+    if scope == "off" then
+        osd_ar("المسرد التلقائي مطفأ حالياً (glossary_scope=off)", 3)
+        return
+    end
+    local args = {}
+    for _, v in ipairs(py_args) do args[#args + 1] = v end
+    args[#args + 1] = py_script
+    args[#args + 1] = "--clear-glossary"
+    args[#args + 1] = "--video-url=" .. video_url
+    args[#args + 1] = "--subtitle-url=" .. ext_sub_url
+    args[#args + 1] = "--output-path=" .. (out_path or "")
+    args[#args + 1] = "--ipc-path=" .. (ipc_path or "")
+    args[#args + 1] = "--dest-lang=" .. options.dest_lang
+    args[#args + 1] = "--glossary-scope=" .. scope
+
+    mp.command_native_async({
+        name = "subprocess",
+        args = args,
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(ok, res)
+        if not ok or not res or res.status ~= 0 then
+            osd_ar("تعذّر مسح مسرد المجلد الحالي", 3.5)
+            return
+        end
+        local out_txt = trim(res.stdout or "")
+        if out_txt:find("CLEARED", 1, true) then
+            osd_ar("تم مسح مسرد المجلد الحالي بنجاح ✓", 3.5)
+        else
+            osd_ar("لا يوجد مسرد محفوظ لهذا المجلد حالياً", 3)
+        end
+    end)
 end
 
 local function toggle_strip_sdh()
@@ -1856,9 +2092,8 @@ local function build_uosc_menu()
     else
         local tr = select_source_sub_track(nil)
         local out_path, _, partial_path, out_fmt = compute_target_paths(tr, nil)
-        local legacy_partial = partial_path:gsub("%.[a-z]+%.partial$", ".partial")
         local has_out = out_path and file_exists(out_path)
-        local is_partial = has_out and (file_exists(partial_path) or file_exists(legacy_partial))
+        local is_partial = has_incomplete_partial(out_path, partial_path, mp.get_property("path"))
         local fmt_badge = (out_fmt == "ass") and "ASS" or "SRT"
 
         if is_partial then
@@ -1896,11 +2131,16 @@ local function build_uosc_menu()
     end
 
     local dual_active = (mp.get_property("secondary-sid") or "no") ~= "no"
+    local ass_ctx = is_current_context_ass(nil)
     items[#items + 1] = {
         title = rtl_ui("الترجمة المزدوجة (المترجمة بالأسفل + المصدر بالأعلى)"),
-        hint = rtl_ui((dual_active and "مفعّلة" or "مطفأة") .. " (" .. ltr_span("Alt+t") .. ")"),
+        hint = rtl_ui(
+            dual_active and ("مفعّلة (" .. ltr_span("Alt+t") .. ")")
+                or (ass_ctx and ("غير متاح مع " .. ltr_span("ASS") .. " (" .. ltr_span("Alt+t") .. ")") or ("مطفأة (" .. ltr_span("Alt+t") .. ")"))
+        ),
         icon = "subtitles",
         active = dual_active,
+        muted = (not dual_active) and ass_ctx,
         keep_open = true,
         value = { "action", "dual" },
     }
@@ -1911,9 +2151,20 @@ local function build_uosc_menu()
         icon = options.strip_sdh and "check_circle" or "radio_button_unchecked",
         active = options.strip_sdh,
         keep_open = true,
-        separator = true,
+        separator = (trim(options.glossary_scope):lower() == "off") or running,
         value = { "action", "toggle_sdh" },
     }
+
+    if trim(options.glossary_scope):lower() ~= "off" and not running then
+        items[#items + 1] = {
+            title = rtl_ui("مسح مسرد المجلد الحالي (" .. ltr_span("Glossary") .. ")"),
+            hint = rtl_ui("إعادة ضبط أسماء الشخصيات"),
+            icon = "delete_sweep",
+            keep_open = true,
+            separator = true,
+            value = { "action", "clear_glossary" },
+        }
+    end
 
     items[#items + 1] = {
         title = rtl_ui("النماذج المتاحة (" .. ltr_span(active_cfg.provider) .. "):"),
@@ -2049,6 +2300,8 @@ mp.register_script_message("uosc-callback", function(raw_json)
             toggle_dual_subtitles()
         elseif val == "toggle_sdh" then
             toggle_strip_sdh()
+        elseif val == "clear_glossary" then
+            clear_current_glossary()
         end
     elseif kind == "model" and val then
         switch_model(val)
@@ -2093,7 +2346,8 @@ mp.register_event("file-loaded", function()
     ensure_uosc_detected()
     source_sub_sid = nil
     retranslate_confirm_until = 0
-    local out_path = compute_target_paths(nil, nil)
+    local tr = select_source_sub_track(nil)
+    local out_path = compute_target_paths(tr, nil)
     active_translated_path = (out_path and file_exists(out_path)) and out_path or nil
     update_uosc_button()
 end)
@@ -2122,7 +2376,16 @@ local function stop_active_run_on_exit(is_shutdown)
             py_handle = nil
         end
         if is_shutdown then
-            cleanup_ipc_files(stale_ipc, stale_key)
+            -- Preserve `.cancel` briefly during shutdown so exiting child can observe it if still tearing down;
+            -- immediately delete sensitive `.key` and volatile IPC files (next startup sweeps any leftover `.cancel`) (H3).
+            if stale_key and stale_key ~= "" then os.remove(stale_key) end
+            if stale_ipc and stale_ipc ~= "" then
+                os.remove(stale_ipc)
+                os.remove(stale_ipc .. ".tmp")
+                os.remove(stale_ipc .. ".key")
+                os.remove(stale_ipc .. ".seek")
+                os.remove(stale_ipc .. ".seek.tmp")
+            end
             last_stale_ipc = nil
             last_stale_key_file = nil
         elseif stale_ipc then
@@ -2169,6 +2432,7 @@ mp.add_key_binding(nil, "subtrans_force", function() llm_subtrans_translate({ fo
 mp.add_key_binding("Alt+t", "dual_sub", toggle_dual_subtitles)
 mp.add_key_binding("Ctrl+T", "open_menu", open_uosc_menu)
 mp.add_key_binding(nil, "cycle_model", cycle_verified_model)
+mp.add_key_binding(nil, "clear_glossary", clear_current_glossary)
 
 if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
     return {
@@ -2200,5 +2464,10 @@ if rawget(_G, "_MPV_SUBTRANS_EXPORT_TESTS") then
         update_uosc_menu = update_uosc_menu,
         write_seek_signal = write_seek_signal,
         osd_ar = osd_ar,
+        redact_secret_text = redact_secret_text,
+        discover_sibling_folder_subtitle = discover_sibling_folder_subtitle,
+        is_current_context_ass = is_current_context_ass,
+        toggle_dual_subtitles = toggle_dual_subtitles,
+        clear_current_glossary = clear_current_glossary,
     }
 end

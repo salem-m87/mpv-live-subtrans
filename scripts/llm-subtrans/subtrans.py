@@ -4,7 +4,7 @@
 mpv-live-subtrans — Live Streaming LLM Subtitle Translator for mpv (subtrans.py)
 License: MIT
 
-Core v2.0 capabilities:
+Core v2 capabilities:
   1. Seek-Aware Live Priority & Backfill: starts translating immediately from the viewer's
      current playback position (`--start-time-ms` & live `.seek` signals), then backfills
      earlier scenes in the background while keeping output chronologically sorted.
@@ -52,7 +52,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 USER_AGENT = f"mpv-live-subtrans/{VERSION}"
 
 GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -157,7 +157,37 @@ CONTEXT_WINDOW = 12
 PRECEDING_UNTRANSLATED_CONTEXT = 4
 FOLLOWING_LOOKAHEAD_CONTEXT = 2
 MAX_GLOSSARY_ENTRIES = 40
-MAX_ARABIC_SINGLE_LINE_CHARS = 54
+MAX_BATCH_SOURCE_CHARS = 3500
+MAX_ARABIC_SINGLE_LINE_CHARS = 46
+ARABIC_NO_BREAK_AFTER_WORDS = frozenset({
+    "في", "من", "إلى", "الى", "على", "عن", "مع", "أن", "ان", "إن", "أنّ", "إنّ",
+    "لن", "لم", "لا", "يا", "هل", "قد", "سوف", "بين", "عند", "منذ", "حتى",
+    "نحو", "حول", "دون", "بدون", "مثل", "كأن", "لأن", "لان", "ولأن", "بسبب",
+    "خلال", "ضد", "أو", "او", "ثم", "بل", "لكن", "ولكن", "و", "ف",
+    "هذا", "هذه", "ذلك", "تلك", "كل", "بعض", "غير", "أمام", "خلف",
+    "فوق", "تحت", "داخل", "خارج", "بعد", "قبل", "لو", "إذا", "اذا", "كي", "لكي",
+})
+ARABIC_FONT_SIZE_SCALE: Dict[str, float] = {
+    "dubai": 1.14,
+    "tajawal": 1.12,
+    "almarai": 1.08,
+    "amiri": 1.06,
+    "segoe ui": 1.05,
+    "arial": 1.05,
+    "ibm plex sans arabic": 1.04,
+    "tahoma": 1.04,
+    "cairo": 1.0,
+    "noto sans arabic": 1.0,
+}
+ASS_FONT_DISABLE_VALUES = frozenset({"off", "none", "original", "false", "no"})
+ASS_FULL_WRAP_TAGS: Tuple[Tuple[str, str], ...] = (
+    (r"{\i1}", r"{\i0}"),
+    (r"{\b1}", r"{\b0}"),
+    (r"{\u1}", r"{\u0}"),
+    (r"{\s1}", r"{\s0}"),
+)
+ASS_COMBINED_OPEN_RE = re.compile(r"^\{((?:\\[ibus]1)+)\}", re.IGNORECASE)
+ASS_COMBINED_CLOSE_RE = re.compile(r"\{((?:\\[ibus]0)+)\}$", re.IGNORECASE)
 MAX_HTTP_SUB_BYTES = 5 * 1024 * 1024  # 5 MB safety limit for remote subtitle files
 HTTP_SUB_TIMEOUT_SECS = 20
 FFMPEG_ONLY_SUB_EXTS = (".sub", ".smi", ".sami", ".ttml", ".dfxp")
@@ -208,7 +238,12 @@ ASS_KARAOKE_STYLE_RE = re.compile(
     r"(?:^|[\s_\-\.\/])(?:op|ed|opr|ope|opl|edr|ede|edl|romaji|kanji|kara|karaoke|furigana|lyrics?|song|opening|ending)(?:$|[\s_\-\.\/\d])",
     re.IGNORECASE,
 )
-ASS_DIALOGUE_STYLE_RE = re.compile(r"(?:^|[\s_\-\.\/])(?:default|main|dialog(?:ue)?|speech|sub(?:title)?)(?:$|[\s_\-\.\/\d])", re.IGNORECASE)
+ASS_DIALOGUE_STYLE_RE = re.compile(r"(?:^|[\s_\-\.\/\*])(?:default|main|dialog(?:ue)?|speech|sub(?:title)?)(?:$|[\s_\-\.\/\d])", re.IGNORECASE)
+ASS_SIGN_STYLE_UNAMBIGUOUS_RE = re.compile(r"(?:sign|typeset|opening|ending|kara)", re.IGNORECASE)
+ASS_SIGN_STYLE_BOUNDARY_RE = re.compile(
+    r"(?:^|[\s_\-\.\/])(?:ts|op|ed|song|title|titles)(?:$|[\s_\-\.\/\d])",
+    re.IGNORECASE,
+)
 ASS_ALPHA_VALUE_RE = re.compile(r"^\\alpha&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_1A_VALUE_RE = re.compile(r"^\\1a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
 ASS_3A_VALUE_RE = re.compile(r"^\\3a&H([0-9A-Fa-f]+)&?$", re.IGNORECASE)
@@ -226,9 +261,11 @@ ASS_VECTOR_BODY_RE = re.compile(
     r"^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[mlbscpnMLBSPCN]|-?\d+(?:\.\d+)?)){2,}\s*$"
 )
 ASS_KEEP_OVERRIDE_TOKEN_RE = re.compile(
-    r"^\\(?:pos|move|org|an[1-9]|a\d+|fad|fade|t\(|i?clip\(|pbo[\d.-]+|fn|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
+    r"^\\(?:pos\([^)]*\)|move\([^)]*\)|org\([^)]*\)|an[1-9]|a\d+|fad\([^)]*\)|fade\([^)]*\)|t\(.*\)|i?clip\(.*\)|"
+    r"pbo[\d.-]+|fn[^\\]*|fs[\d.+%-]*|fsc[xy][\d.]+|fsp[\d.-]+|"
     r"fr[xyz]?[\d.-]+|fa[xy][\d.-]+|[xy]?bord[\d.]+|[xy]?shad[\d.-]+|be[\d.]+|blur[\d.]+|"
-    r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|q[0-3]|fe\d+|r(?:[^\\]*)?|b[01]|i[01]|u[01]|s[01])",
+    r"[1-4]?c&H[0-9A-Fa-f]+&?|[1-4]?a&H[0-9A-Fa-f]+&?|alpha&H[0-9A-Fa-f]+&?|q[0-3]|fe-?\d+|r(?:[^\\]*)?|"
+    r"b(?:[01]|[1-9]00)|i[01]|u[01]|s[01])$",
     re.IGNORECASE,
 )
 CJK_CHAR_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]")
@@ -591,15 +628,40 @@ def extract_clean_api_error(err_body: str) -> str:
 # Atomic File Helpers, IPC Telemetry & Cooperative Cancellation / Live Seek
 # ---------------------------------------------------------------------------
 
+def _win_fs_path(path: Path) -> Path:
+    """Applies Windows extended-length path prefix (`\\\\?\\`) when approaching legacy 260-char MAX_PATH."""
+    if os.name != "nt":
+        return path
+    s = str(path)
+    if s.startswith("\\\\?\\"):
+        return path
+    try:
+        abs_s = os.path.abspath(s)
+    except OSError:
+        abs_s = s
+    if len(abs_s) < 240:
+        return path
+    if abs_s.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + abs_s.lstrip("\\"))
+    return Path("\\\\?\\" + abs_s)
+
+
+def _compact_atomic_tmp_path(target_path: Path) -> Path:
+    """Builds a short, collision-free temp path in the same directory to avoid MAX_PATH overflows."""
+    h6 = hashlib.sha256(target_path.name.encode("utf-8", errors="ignore")).hexdigest()[:6]
+    return target_path.with_name(f".st_{h6}_{os.getpid()}.tmp")
+
+
 def write_bytes_atomic(target_path: Path, data: bytes) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
+    fs_target = _win_fs_path(target_path)
+    fs_target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _win_fs_path(_compact_atomic_tmp_path(target_path))
     last_err: Optional[OSError] = None
     delays = (0.02, 0.03, 0.05, 0.07, 0.1, 0.12, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15)
     for delay in delays:
         try:
             tmp.write_bytes(data)
-            os.replace(tmp, target_path)
+            os.replace(tmp, fs_target)
             return
         except OSError as err:
             last_err = err
@@ -613,14 +675,15 @@ def write_bytes_atomic(target_path: Path, data: bytes) -> None:
 
 
 def write_text_atomic(target_path: Path, content: str, encoding: str = "utf-8") -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
+    fs_target = _win_fs_path(target_path)
+    fs_target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _win_fs_path(_compact_atomic_tmp_path(target_path))
     last_err: Optional[OSError] = None
     delays = (0.02, 0.03, 0.05, 0.07, 0.1, 0.12, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15)
     for delay in delays:
         try:
             tmp.write_text(content, encoding=encoding)
-            os.replace(tmp, target_path)
+            os.replace(tmp, fs_target)
             return
         except OSError as err:
             last_err = err
@@ -1046,6 +1109,14 @@ def wrap_long_arabic_single_line(
         prev_ch = line[pos - 1] if pos > 0 else ""
         if prev_ch in ("،", "؛", "؟", "!", ":", "."):
             dist -= n * 0.14
+        # Avoid stranding Arabic prepositions/conjunctions/particles at the end of line 1
+        left_plain = HTML_TAG_RE.sub("", ASS_ALL_BRACE_RE.sub("", line[:pos])).strip()
+        last_tok = left_plain.rsplit(" ", 1)[-1].strip("«»\"'()[]،؛؟!.:-–—") if left_plain else ""
+        if last_tok in ARABIC_NO_BREAK_AFTER_WORDS:
+            dist += n * 0.38
+        # Slight preference for bottom-heavy pyramid geometry (line 1 slightly shorter than line 2)
+        if pos <= mid:
+            dist -= n * 0.02
         return dist
 
     best_pos = min(candidates, key=_split_cost)
@@ -1063,7 +1134,7 @@ def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
       - Converts `?`, `,`, `;` to `؟`, `،`, `؛` when adjacent to Arabic characters (or after digits/parens in Arabic sentences).
       - Removes a lone trailing period `.` at the end of a cue line (keeps `..` / `...` / decimals).
       - Normalizes dialogue dash spacing (`- text`) ONLY at line starts (never inside mid-line negative numbers like `<b>-10</b>`).
-      - Wraps overly long single-line Arabic cues (> 54 visible chars) into 2 balanced lines.
+      - Wraps overly long single-line Arabic cues (> 46 visible chars) into 2 balanced lines.
     """
     if not lines:
         return lines
@@ -1103,12 +1174,12 @@ def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
                 rejoined,
             )
 
-        # Fix LLM-reversed leading Arabic exclamation/question marks (`!مرحبا` -> `مرحبا!`, `؟أين` -> `أين؟`),
-        # deliberately excluding `.` / `...` so continuation ellipses (`...وبعد ذلك`) remain untouched.
+        # Fix LLM-reversed leading Arabic exclamation/question marks (`!مرحبا` -> `مرحبا!`, `؟أين` -> `أين؟`,
+        # `!100 مرة قلت لك` -> `100 مرة قلت لك!`), deliberately excluding `.` / `...` continuation ellipses.
         m_rev = re.match(
             rf"^(\s*(?:<(?:i|b|u|s)>\s*)*(?:-\s+)?)"
             rf"([!؟]{{1,3}})\s*"
-            rf"((?:[«\"'\(]\s*)?[{ARABIC_END_CHAR_CLASS}].*?)"
+            rf"((?:[«\"'\(]\s*)?(?:\d+[\d.,:/%\-]*\s+)?[{ARABIC_END_CHAR_CLASS}].*?)"
             rf"((?:\s*</(?:i|b|u|s)>)*\s*)$",
             rejoined,
             flags=re.IGNORECASE,
@@ -1119,6 +1190,9 @@ def polish_arabic_lines(lines: List[str], allow_wrap: bool = True) -> List[str]:
             if core_stripped.endswith(("!", "؟")):
                 rejoined = f"{lead_prefix}{core_stripped}{tail_tags}"
             else:
+                # Strip stray lone period before moving `!`/`؟` to end (also handles non-final lines in 2-line cues)
+                if core_stripped.endswith(".") and not core_stripped.endswith(".."):
+                    core_stripped = core_stripped[:-1].rstrip()
                 rejoined = f"{lead_prefix}{core_stripped}{rev_punct}{tail_tags}"
 
         polished.append(rejoined)
@@ -1156,13 +1230,51 @@ def isolate_ltr_compound_tokens(text: str) -> str:
 
 
 def wrap_rtl_subtitle_line(cleaned: str) -> str:
-    """Wraps an RTL subtitle line in RLE+RLM...PDF so libass keeps trailing punctuation (! . ? ...) on the left."""
+    """Wraps an RTL subtitle line in RLE+RLM...PDF so libass keeps trailing punctuation (! . ? ...) on the left.
+
+    When full-line ASS formatting tags (e.g. `{\\i1}...{\\i0}`) wrap the entire line with no text outside,
+    places `RLE+RLM...PDF` cleanly inside those outer tags while keeping partial mid-line tags wrapped as a whole.
+    """
     stripped = cleaned.strip().strip(BIDI_CONTROL_CHARS)
     if not stripped:
         return ""
     if RTL_CHAR_RE.search(stripped):
-        isolated = isolate_ltr_compound_tokens(stripped)
-        return RLE + RLM + isolated + PDF
+        open_prefix = ""
+        close_suffix = ""
+        inner = stripped
+        while True:
+            peeled = False
+            for open_t, close_t in ASS_FULL_WRAP_TAGS:
+                if inner.startswith(open_t) and inner.endswith(close_t):
+                    cand = inner[len(open_t) : len(inner) - len(close_t)]
+                    if cand.strip() and close_t not in cand and open_t not in cand:
+                        open_prefix += open_t
+                        close_suffix = close_t + close_suffix
+                        inner = cand
+                        peeled = True
+                        break
+            if not peeled:
+                # Also peel full-line combined ASS format blocks such as `{\b1\i1}...{\i0\b0}`
+                m_open = ASS_COMBINED_OPEN_RE.match(inner)
+                m_close = ASS_COMBINED_CLOSE_RE.search(inner) if m_open else None
+                if m_open and m_close and m_open.end() < m_close.start():
+                    open_codes = set(re.findall(r"\\([ibus])1", m_open.group(1), re.IGNORECASE))
+                    close_codes = set(re.findall(r"\\([ibus])0", m_close.group(1), re.IGNORECASE))
+                    cand = inner[m_open.end() : m_close.start()]
+                    if (
+                        open_codes
+                        and open_codes == close_codes
+                        and cand.strip()
+                        and not any(re.search(rf"\\{c}[01]", cand, re.IGNORECASE) for c in open_codes)
+                    ):
+                        open_prefix += m_open.group(0)
+                        close_suffix = m_close.group(0) + close_suffix
+                        inner = cand
+                        peeled = True
+            if not peeled:
+                break
+        isolated = isolate_ltr_compound_tokens(inner)
+        return open_prefix + RLE + RLM + isolated + PDF + close_suffix
     return stripped
 
 
@@ -1668,8 +1780,9 @@ def extract_ass_translatable_body(
                 if low_t in ("\\i1", "\\i0"):
                     inline_leading.append(tok)
                 elif re.match(r"^\\[bus][01]$", low_t):
+                    close_re = re.compile(rf"\\{low_t[1]}(?:0|(?![0-9a-zA-Z]))", re.IGNORECASE)
                     has_closing = any(
-                        (k2 == "tags" and f"\\{low_t[1]}0" in c2.lower())
+                        (k2 == "tags" and bool(close_re.search(c2)))
                         for k2, c2, _ in segments[idx + 1 :]
                     )
                     if has_closing:
@@ -1721,6 +1834,7 @@ def extract_ass_translatable_body(
             continue
         tokens = split_ass_override_tokens(content[1:-1])
         other_tokens: List[str] = []
+        reset_close_pieces: List[str] = []
         html_pieces: List[str] = []
         for tok in tokens:
             if ASS_P_SCALE_TOKEN_RE.match(tok) or ASS_KARAOKE_TAG_RE.match(tok):
@@ -1758,8 +1872,18 @@ def extract_ass_translatable_body(
                 html_pieces.append("</s>")
             elif low in ("\\i", "\\b", "\\u", "\\s"):
                 continue
+            elif rel_i > 0 and low.startswith("\\r") and (len(low) == 2 or not low[2].isalpha()):
+                # Style reset `\r` terminates any active inline formatting in ASS before resetting
+                for code in ("s", "u", "b", "i"):
+                    while open_fmt[code] > 0:
+                        open_fmt[code] -= 1
+                        reset_close_pieces.append(f"</{code}>")
+                if ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
+                    other_tokens.append(tok)
             elif rel_i > 0 and ASS_KEEP_OVERRIDE_TOKEN_RE.match(tok):
                 other_tokens.append(tok)
+        if reset_close_pieces:
+            out_parts.append("".join(reset_close_pieces))
         if other_tokens:
             placeholder = f"{open_d}{mask_idx}{close_d}"
             mask_idx += 1
@@ -1788,9 +1912,14 @@ def extract_ass_translatable_body(
 
 
 def resolve_ass_arabic_font(configured_font: str) -> str:
-    """Resolves `ass_arabic_font=auto` to the best installed Arabic font with zero pip dependencies."""
+    """Resolves `ass_arabic_font=auto` to the best installed Arabic font with zero pip dependencies.
+
+    Accepts `off` / `none` / `original` (or empty string) to preserve the original ASS style font.
+    """
     val = (configured_font or "").strip()
-    if not val or val.lower() != "auto":
+    if not val or val.lower() in ASS_FONT_DISABLE_VALUES:
+        return ""
+    if val.lower() != "auto":
         return val
 
     installed_lower: Dict[str, str] = {}
@@ -1911,6 +2040,7 @@ def _upgrade_ass_style_line(
     col_idx = {c: i for i, c in enumerate(style_cols)}
     name_i = col_idx.get("name", 0)
     font_i = col_idx.get("fontname", -1)
+    size_i = col_idx.get("fontsize", -1)
     spacing_i = col_idx.get("spacing", -1)
     enc_i = col_idx.get("encoding", -1)
 
@@ -1937,12 +2067,24 @@ def _upgrade_ass_style_line(
             pass
 
     if arabic_font and is_translated and 0 <= font_i < len(parts) and not is_sym_font:
-        is_sign_style = any(
-            k in style_name_low
-            for k in ("sign", "ts", "typeset", "title", "op", "ed", "opening", "ending", "song", "kara")
-        )
+        is_sign_style = (
+            bool(ASS_SIGN_STYLE_UNAMBIGUOUS_RE.search(style_name_low))
+            or bool(ASS_SIGN_STYLE_BOUNDARY_RE.search(style_name_low))
+        ) and not bool(ASS_DIALOGUE_STYLE_RE.search(style_name_low))
         if not is_sign_style:
+            prev_font_low = font_val.strip().lower()
             parts[font_i] = arabic_font
+            # Calibrate visual Arabic font metrics when replacing a different font on dialogue styles
+            if target_is_arabic and 0 <= size_i < len(parts) and prev_font_low != arabic_font.strip().lower():
+                scale = ARABIC_FONT_SIZE_SCALE.get(arabic_font.strip().lower(), 1.0)
+                if scale != 1.0:
+                    try:
+                        orig_sz = float(parts[size_i])
+                        if orig_sz > 0:
+                            scaled_sz = round(orig_sz * scale, 1)
+                            parts[size_i] = str(int(scaled_sz)) if scaled_sz.is_integer() else f"{scaled_sz:.1f}"
+                    except ValueError:
+                        pass
 
     return "Style: " + ",".join(parts)
 
@@ -1977,7 +2119,7 @@ class AssDocument:
         arabic_font: str = "",
     ) -> "AssDocument":
         resolved_font = resolve_ass_arabic_font(arabic_font) if target_is_arabic else (
-            "" if arabic_font.strip().lower() == "auto" else arabic_font.strip()
+            "" if arabic_font.strip().lower() in ({"auto"} | ASS_FONT_DISABLE_VALUES) else arabic_font.strip()
         )
         header_lines: List[str] = []
         section = ""
@@ -2025,7 +2167,12 @@ class AssDocument:
                     else:
                         header_lines.append(clean_raw)
                 else:
-                    header_lines.append(clean_raw)
+                    # Upgrade `WrapStyle: 2` (no word wrapping) to `WrapStyle: 0` in Arabic mode so
+                    # slightly wider Arabic dialogue never clips off the edges of the video frame.
+                    if target_is_arabic and section == "[script info]" and re.match(r"^wrapstyle\s*:\s*2\s*$", stripped, re.IGNORECASE):
+                        header_lines.append("WrapStyle: 0")
+                    else:
+                        header_lines.append(clean_raw)
                 continue
 
             low = stripped.lower()
@@ -2144,7 +2291,7 @@ class AssDocument:
                 parsed_candidates.append(None)
                 continue
 
-            style_low = style_val.lower()
+            style_low = style_val.lstrip("*").lower()
             is_dialog_style = (style_low == "") or bool(ASS_DIALOGUE_STYLE_RE.search(style_low))
             has_explicit_sign_pos = bool(ASS_POS_OR_MOVE_RE.search(leading_tags)) or bool(
                 re.search(r"\\fr[xyz]", leading_tags, re.IGNORECASE)
@@ -2331,7 +2478,7 @@ class AssDocument:
         target_is_arabic: bool = True,
     ) -> "AssDocument":
         resolved_font = resolve_ass_arabic_font(arabic_font) if target_is_arabic else (
-            "" if arabic_font.strip().lower() == "auto" else arabic_font.strip()
+            "" if arabic_font.strip().lower() in ({"auto"} | ASS_FONT_DISABLE_VALUES) else arabic_font.strip()
         )
         header_lines = _default_ass_header_lines(resolved_font, target_is_arabic=target_is_arabic)
         events_fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
@@ -2754,72 +2901,11 @@ def run_ffmpeg_text(
 def stream_ffmpeg_srt(
     cmd_args: List[str],
     reporter: Optional[IPCReporter] = None,
+    timeout_secs: float = 180.0,
 ) -> Iterator[DialogueCue]:
-    logging.info("Running ffmpeg: %s", " ".join(cmd_args))
-    if reporter is not None:
-        reporter.check_cancelled()
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        proc = Popen(
-            cmd_args,
-            stdout=PIPE,
-            stderr=PIPE,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
-        )
-    except FileNotFoundError as e:
-        raise RuntimeError(
-            "لم يتم العثور على أداة ffmpeg (ثبّت ffmpeg في النظام أو حدّد مسارها عبر ffmpeg_bin في llm_subtrans.conf)"
-        ) from e
-
-    _register_child_proc(proc)
-    stderr_chunks: List[str] = []
-
-    def _drain_stderr() -> None:
-        if proc.stderr is None:
-            return
-        try:
-            for chunk in proc.stderr:
-                if len(stderr_chunks) < 40:
-                    stderr_chunks.append(chunk)
-        except Exception:
-            pass
-
-    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-    stderr_thread.start()
-
-    completed_stdout = False
-    try:
-        assert proc.stdout is not None
-        for idx, cue in enumerate(read_srt_vtt_stream(proc.stdout)):
-            if reporter is not None and (idx & 31) == 0:
-                reporter.check_cancelled()
-            yield cue
-        completed_stdout = True
-    finally:
-        if not completed_stdout and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        try:
-            if proc.stdout:
-                proc.stdout.close()
-        except Exception:
-            pass
-        ret = proc.wait()
-        _unregister_child_proc(proc)
-        stderr_thread.join(timeout=1.0)
-        try:
-            if proc.stderr:
-                proc.stderr.close()
-        except Exception:
-            pass
-
-    if completed_stdout and ret != 0:
-        stderr_out = "".join(stderr_chunks).strip()
-        raise RuntimeError(f"فشل استخراج الترجمة عبر ffmpeg (رمز {ret}): {stderr_out[:180]}")
+    """Extracts SRT output from ffmpeg with non-blocking pipe drain, timeout, and 0.1s cancellation polling."""
+    text = run_ffmpeg_text(cmd_args, reporter=reporter, timeout_secs=timeout_secs)
+    yield from read_srt_vtt_stream(StringIO(text))
 
 
 def extract_embedded_subtitle(
@@ -3064,7 +3150,7 @@ def read_external_subtitle(
         raise RuntimeError("محتوى الرابط لا يبدو بصيغة ترجمة مدعومة (SRT/VTT/ASS).")
 
     ext = Path(path).suffix.lower()
-    if ext in (".srt", ".vtt"):
+    if ext in (".srt", ".vtt", ".ass", ".ssa"):
         text = decode_subtitle_bytes(Path(path).read_bytes())
         if looks_like_ass_text(text, ext):
             yield from parse_ass_ssa_fallback(text)
@@ -3077,7 +3163,7 @@ def read_external_subtitle(
             f"صيغة ملف الترجمة الخارجي ({ext}) تتطلب تثبيت أداة ffmpeg لتحويلها."
         )
 
-    if ffmpeg_bin and (ext in (".ass", ".ssa") or ext in FFMPEG_ONLY_SUB_EXTS):
+    if ffmpeg_bin and ext in FFMPEG_ONLY_SUB_EXTS:
         cmd_args = [
             ffmpeg_bin,
             "-nostdin",
@@ -3263,17 +3349,9 @@ class NDJSONStreamBuf:
 
         return items, gloss
 
-    @classmethod
-    def _parse_json_line_with_glossary(
-        cls,
-        raw_line: str,
-    ) -> Tuple[Optional[Tuple[int, List[str]]], Dict[str, str]]:
-        items, gloss = cls._parse_json_line_multi(raw_line)
-        return (items[0] if items else None), gloss
-
 
 # ---------------------------------------------------------------------------
-# Zero-Call Series Glossary & Sparse Checkpoint Helpers
+# Zero-Call Series Glossary (Frequency + LRU Retention) & Sparse Checkpoints
 # ---------------------------------------------------------------------------
 
 def resolve_glossary_path(cfg: "CLIConfig", cache_dir: Path) -> Optional[Path]:
@@ -3304,43 +3382,179 @@ def resolve_glossary_path(cfg: "CLIConfig", cache_dir: Path) -> Optional[Path]:
     return cache_dir / f".glossary_{digest}.json"
 
 
-def load_glossary(glossary_path: Optional[Path]) -> Dict[str, str]:
+def load_glossary_with_meta(
+    glossary_path: Optional[Path],
+) -> Tuple[Dict[str, str], Dict[str, Dict[str, int]]]:
+    """Loads glossary entries plus per-term `{count, last_seen}` retention metadata (v2 & v3 compatible)."""
     if glossary_path is None or not glossary_path.is_file():
-        return {}
+        return {}, {}
     try:
         data = json.loads(glossary_path.read_text(encoding="utf-8"))
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, dict):
-            return {}
+            return {}, {}
+        raw_meta = data.get("meta") if isinstance(data, dict) and isinstance(data.get("meta"), dict) else {}
+        now_ts = int(time.time())
         clean: Dict[str, str] = {}
-        for k, v in entries.items():
+        meta: Dict[str, Dict[str, int]] = {}
+        for idx, (k, v) in enumerate(entries.items()):
             if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
-                clean[k.strip()] = v.strip()
-        return clean
+                ks = k.strip()
+                vs = v.strip()
+                clean[ks] = vs
+                m_obj = raw_meta.get(ks) if isinstance(raw_meta, dict) else None
+                if isinstance(m_obj, dict):
+                    cnt = max(1, int(m_obj.get("count") or 1))
+                    ls = int(m_obj.get("last_seen") or (now_ts - len(entries) + idx))
+                else:
+                    cnt = 1
+                    ls = now_ts - len(entries) + idx
+                meta[ks] = {"count": cnt, "last_seen": ls}
+        return clean, meta
     except Exception:
-        return {}
+        return {}, {}
 
 
-def save_glossary(glossary_path: Optional[Path], glossary: Dict[str, str]) -> None:
+def load_glossary(glossary_path: Optional[Path]) -> Dict[str, str]:
+    entries, _ = load_glossary_with_meta(glossary_path)
+    return entries
+
+
+def touch_glossary_mentions(
+    glossary: Dict[str, str],
+    meta: Dict[str, Dict[str, int]],
+    cues: List[DialogueCue],
+    now_ts: Optional[int] = None,
+) -> bool:
+    """Increments frequency and recency metadata for glossary terms appearing in the current batch."""
+    if not glossary or not cues:
+        return False
+    haystack = "\n".join(
+        f"{c.speaker} {' '.join(c.text_lines)}" for c in cues
+    ).lower()
+    ts = int(time.time()) if now_ts is None else int(now_ts)
+    changed = False
+    for k in glossary:
+        k_low = k.lower()
+        if not k_low or k_low not in haystack:
+            continue
+        if len(k_low) <= 3 and k_low.isascii():
+            if not re.search(rf"(?<![a-z0-9]){re.escape(k_low)}(?![a-z0-9])", haystack):
+                continue
+        rec = meta.setdefault(k, {"count": 1, "last_seen": ts})
+        rec["count"] = int(rec.get("count", 1)) + 1
+        rec["last_seen"] = ts
+        changed = True
+    return changed
+
+
+def merge_glossary_updates(
+    glossary: Dict[str, str],
+    meta: Dict[str, Dict[str, int]],
+    updates: Dict[str, str],
+    now_ts: Optional[int] = None,
+) -> bool:
+    """Merges LLM-emitted glossary entries while updating frequency/recency metadata."""
+    if not updates:
+        return False
+    ts = int(time.time()) if now_ts is None else int(now_ts)
+    changed = False
+    for k, v in updates.items():
+        ks = k.strip()
+        vs = v.strip()
+        if not ks or not vs:
+            continue
+        if glossary.get(ks) != vs:
+            glossary[ks] = vs
+            changed = True
+        rec = meta.get(ks)
+        if rec is None:
+            meta[ks] = {"count": 1, "last_seen": ts}
+            changed = True
+        else:
+            rec["count"] = int(rec.get("count", 1)) + 1
+            rec["last_seen"] = ts
+            changed = True
+    return changed
+
+
+def select_top_glossary_entries(
+    glossary: Dict[str, str],
+    meta: Optional[Dict[str, Dict[str, int]]] = None,
+    limit: int = MAX_GLOSSARY_ENTRIES,
+) -> Dict[str, str]:
+    """
+    Hybrid Frequency + LRU retention: preserves core high-frequency recurring characters
+    (up to ~65% of slots) plus the most recently encountered terms for remaining slots,
+    preventing main protagonists from being evicted by one-off side terms in long films/series.
+    """
+    if len(glossary) <= limit:
+        return dict(glossary)
+    if not meta:
+        return dict(list(glossary.items())[-limit:])
+
+    keys = list(glossary.keys())
+    freq_slots = max(1, int(limit * 0.65))
+    # Core recurring entries (count >= 2) ranked by frequency then recency
+    recurring = sorted(
+        (k for k in keys if int(meta.get(k, {}).get("count", 1)) >= 2),
+        key=lambda k: (int(meta.get(k, {}).get("count", 1)), int(meta.get(k, {}).get("last_seen", 0))),
+        reverse=True,
+    )
+    selected: List[str] = recurring[:freq_slots]
+    selected_set = set(selected)
+    # Fill remaining slots by most-recently-seen (LRU)
+    by_recent = sorted(
+        (k for k in keys if k not in selected_set),
+        key=lambda k: (int(meta.get(k, {}).get("last_seen", 0)), int(meta.get(k, {}).get("count", 1))),
+        reverse=True,
+    )
+    selected.extend(by_recent[: max(0, limit - len(selected))])
+    keep_set = set(selected)
+    return {k: glossary[k] for k in keys if k in keep_set}
+
+
+def save_glossary(
+    glossary_path: Optional[Path],
+    glossary: Dict[str, str],
+    meta: Optional[Dict[str, Dict[str, int]]] = None,
+    scope_hint: str = "",
+) -> None:
     if glossary_path is None or not glossary:
         return
-    # Keep most recent MAX_GLOSSARY_ENTRIES entries
-    items = list(glossary.items())[-MAX_GLOSSARY_ENTRIES:]
-    trimmed = dict(items)
+    trimmed = select_top_glossary_entries(glossary, meta, limit=MAX_GLOSSARY_ENTRIES)
+    now_ts = int(time.time())
+    trimmed_meta = {
+        k: {
+            "count": max(1, int((meta or {}).get(k, {}).get("count", 1))),
+            "last_seen": int((meta or {}).get(k, {}).get("last_seen", now_ts)),
+        }
+        for k in trimmed
+    }
+    payload: Dict[str, Any] = {
+        "version": 3,
+        "entries": trimmed,
+        "meta": trimmed_meta,
+    }
+    if scope_hint:
+        payload["scope"] = scope_hint
     try:
         write_text_atomic(
             glossary_path,
-            json.dumps({"version": 2, "entries": trimmed}, ensure_ascii=False, indent=2),
+            json.dumps(payload, ensure_ascii=False, indent=2),
         )
     except OSError:
         pass
 
 
-def build_glossary_section(glossary: Dict[str, str]) -> str:
+def build_glossary_section(
+    glossary: Dict[str, str],
+    meta: Optional[Dict[str, Dict[str, int]]] = None,
+) -> str:
     if not glossary:
         return ""
-    items = list(glossary.items())[-MAX_GLOSSARY_ENTRIES:]
-    pairs = [f"{k} => {v}" for k, v in items]
+    selected = select_top_glossary_entries(glossary, meta, limit=MAX_GLOSSARY_ENTRIES)
+    pairs = [f"{k} => {v}" for k, v in selected.items()]
     rows = ["\nEstablished character & term glossary (keep consistent — NEVER output as cues):"]
     for i in range(0, len(pairs), 5):
         rows.append("  " + " | ".join(pairs[i : i + 5]))
@@ -3698,6 +3912,8 @@ def patch_missing_interior_cues(
     cooldown_models: Optional[Dict[str, float]] = None,
     glossary: Optional[Dict[str, str]] = None,
     fallback_seqs_out: Optional[Set[int]] = None,
+    glossary_meta: Optional[Dict[str, Dict[str, int]]] = None,
+    glossary_updates_out: Optional[Dict[str, str]] = None,
 ) -> int:
     if not missing_indices:
         return 0
@@ -3723,7 +3939,7 @@ def patch_missing_interior_cues(
     user_prompt = USER_BATCH_TEMPLATE.format(
         media_title=batch_meta["media_title"],
         track_title=batch_meta["track_title"],
-        glossary_section=build_glossary_section(glossary or {}),
+        glossary_section=build_glossary_section(glossary or {}, glossary_meta),
         context_section="\n".join(ctx_rows) if len(ctx_rows) > 1 else "",
         ndjson_payload="\n".join(batch_cleaned[i].to_ndjson() for i in missing_indices),
     )
@@ -3745,7 +3961,7 @@ def patch_missing_interior_cues(
             fast_first_batch=True,
             cooldown_models=cooldown_models,
             expected_ids=set(seq_to_idx.keys()),
-            glossary_sink=glossary,
+            glossary_sink=glossary_updates_out if glossary_updates_out is not None else glossary,
         ):
             idx = seq_to_idx.get(seq)
             if idx is not None and idx not in staged:
@@ -3773,10 +3989,12 @@ def build_system_prompt(dest_lang: str, extra_prompt: str, enable_glossary: bool
     if is_arabic_target_lang(dest_lang):
         sdh_examples = " such as `[يتنهد]`, `(يهمس)`, `[يصرخ]`, or speaker labels `[ديكستر]`"
         arabic_style_note = (
-            " Verify speaker and addressee gender (masculine/feminine) and dramatic register from context,"
-            " use Arabic punctuation (`؟`, `،`), write personal names phonetically in Arabic letters"
-            " (never leave Latin names like `Mark` or `Sara` untransliterated — write `مارك`, `سارة`),"
-            " and render dialogue in natural, fluent cinematic Arabic."
+            " Carefully infer speaker and addressee gender (masculine/feminine) and number (singular/dual/plural)"
+            " from surrounding context even when speaker labels are absent, avoid literal calques of everyday idioms"
+            " (e.g. render an ignored `Hello?` as `ألا تسمعني؟` rather than `ألو؟`), preserve each character's"
+            " natural tone and punchlines without artificial softening, use Arabic punctuation (`؟`, `،`),"
+            " write personal names phonetically in Arabic letters (never leave Latin names like `Mark` or `Sara`"
+            " untransliterated — write `مارك`, `سارة`), and render dialogue in natural, fluent cinematic Arabic."
         )
     else:
         sdh_examples = " such as `[sighs]`, `(whispers)`, `[shouts]`, or bracketed speaker labels"
@@ -3785,10 +4003,11 @@ def build_system_prompt(dest_lang: str, extra_prompt: str, enable_glossary: bool
     if enable_glossary:
         if is_arabic_target_lang(dest_lang):
             glossary_rule_note = (
-                "\n7. OPTIONAL CHARACTER MEMORY: ONLY on a cue that introduces a NEW recurring character name"
-                ' or key proper term (at most 3 per batch), include `"g": {"<SourceName>": "<الاسم العربي> (م)"}`'
-                ' (use `(م)` for masculine or `(ث)` for feminine) on that cue\'s JSON object to lock name & gender'
-                ' consistency across episodes; omit `"g"` on ordinary lines.'
+                "\n7. OPTIONAL CHARACTER & TERM MEMORY: ONLY on a cue that introduces a NEW recurring character name,"
+                ' organization, or key series-specific term (at most 3 per batch), include'
+                ' `"g": {"<SourceName>": "<الاسم العربي> (م)"}` (use `(م)` for masculine or `(ث)` for feminine on'
+                ' characters, or omit the tag for organizations/terms) on that cue\'s JSON object to lock consistent'
+                ' naming & gender across episodes; omit `"g"` on ordinary lines.'
             )
         else:
             glossary_rule_note = (
@@ -3833,11 +4052,14 @@ def select_next_seek_aware_window(
     completed_map: Dict[int, DialogueCue],
     anchor_idx: int,
     limit: int,
+    max_chars: int = 0,
 ) -> Tuple[List[DialogueCue], bool]:
     """
     Returns `(contiguous_untranslated_window, is_backfill)`:
       - First scans forward from `anchor_idx .. N-1`.
       - Once `anchor_idx .. N-1` is 100% translated, wraps around to backfill `0 .. anchor_idx - 1`.
+      - Enforces an optional dual source-character cap (`max_chars`) alongside the cue count `limit`
+        so dialogue-dense movies/documentaries never exceed model output budgets.
     """
     n = len(all_cues)
     if limit <= 0 or len(completed_map) >= n:
@@ -3852,12 +4074,17 @@ def select_next_seek_aware_window(
         if first_untranslated is None:
             return []
         chunk: List[DialogueCue] = []
+        char_total = 0
         upper = start_range.stop
         i = first_untranslated
         while i < upper and len(chunk) < limit:
             if all_cues[i].seq in completed_map:
                 break
+            cue_chars = sum(len(ln) for ln in all_cues[i].text_lines)
+            if max_chars > 0 and chunk and (char_total + cue_chars) > max_chars:
+                break
             chunk.append(all_cues[i])
+            char_total += cue_chars
             i += 1
         return chunk
 
@@ -4031,16 +4258,22 @@ class CLIConfig:
     output_format: str = "auto"
     sub_codec: str = ""
     glossary_scope: str = "folder"
-    ass_arabic_font: str = ""
+    ass_arabic_font: str = "auto"
+    clear_glossary: bool = False
+    _resolved_creds: Optional[Tuple[str, str, str]] = field(default=None, repr=False)
 
     def create_client(self) -> Tuple[OpenAICompatClient, str]:
-        key, base_url, model = resolve_api_credentials(
-            self.base_url,
-            self.model,
-            self.conf_path,
-            explicit_key=self.resolved_key_override,
-            api_key_file=self.api_key_file,
-        )
+        if self._resolved_creds is not None:
+            key, base_url, model = self._resolved_creds
+        else:
+            key, base_url, model = resolve_api_credentials(
+                self.base_url,
+                self.model,
+                self.conf_path,
+                explicit_key=self.resolved_key_override,
+                api_key_file=self.api_key_file,
+            )
+            self._resolved_creds = (key, base_url, model)
         return OpenAICompatClient(api_key=key, base_url=base_url), model
 
     @property
@@ -4078,13 +4311,14 @@ def parse_cli_config() -> CLIConfig:
     )
     parser.add_argument("--batch-size", type=int, default=120)
     parser.add_argument("--first-batch-size", type=int, default=20)
-    parser.add_argument("--output-path", required=True)
+    parser.add_argument("--output-path", default="")
     parser.add_argument("--output-format", choices=["auto", "srt", "ass"], default="auto")
-    parser.add_argument("--ipc-path", required=True)
+    parser.add_argument("--ipc-path", default="")
     parser.add_argument("--checkpoint-path", default="", help="Persistent .partial checkpoint path across runs")
     parser.add_argument("--start-time-ms", type=int, default=0, help="Viewer playback position in milliseconds")
     parser.add_argument("--glossary-scope", choices=["folder", "file", "off"], default="folder")
-    parser.add_argument("--ass-arabic-font", default="", help="Optional font override for dialogue styles in .ass output")
+    parser.add_argument("--clear-glossary", action="store_true", help="Delete the scoped series glossary file and exit")
+    parser.add_argument("--ass-arabic-font", default="auto", help="Font override for Arabic dialogue styles in .ass output ('auto', font name, or 'off')")
     parser.add_argument("--extra-prompt", default="")
     parser.add_argument("--strip-sdh", choices=["yes", "no"], default="yes")
     parser.add_argument("--force-restart", action="store_true", help="Ignore existing partial output and translate fresh")
@@ -4223,7 +4457,8 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
     polish_arabic = (cfg.polish_arabic == "yes") and target_is_arabic
 
     glossary_path = resolve_glossary_path(cfg, cache_dir)
-    glossary = load_glossary(glossary_path)
+    glossary, glossary_meta = load_glossary_with_meta(glossary_path)
+    glossary_scope_hint = str(Path(cfg.video_url or cfg.subtitle_url or cfg.output_path).parent) if (cfg.video_url or cfg.subtitle_url or cfg.output_path) and "://" not in (cfg.video_url or cfg.subtitle_url or cfg.output_path) else ""
     enable_glossary = glossary_path is not None
     system_prompt = build_system_prompt(dest_lang, cfg.extra_prompt, enable_glossary=enable_glossary)
 
@@ -4347,6 +4582,13 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
             logging.warning(
                 "Checkpoint fingerprint mismatch (source subtitle or dest_lang changed); starting fresh instead of reusing stale output."
             )
+        elif completed_map and fallback_seqs:
+            # Automatically retry previously untranslated safety-net cues on Smart Resume (H4)
+            # instead of freezing them in English across sessions.
+            for fb_seq in list(fallback_seqs):
+                completed_map.pop(fb_seq, None)
+            logging.info("Smart Resume: queued %d prior fallback cue(s) for retry.", len(fallback_seqs))
+            fallback_seqs.clear()
         elif not completed_map and out_path.is_file():
             existing_tr = load_existing_translated_cues(out_path)
             completed_map, fallback_seqs = match_resumable_any_order(
@@ -4490,6 +4732,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                 completed_map,
                 anchor_idx=anchor_idx,
                 limit=cur_limit,
+                max_chars=MAX_BATCH_SOURCE_CHARS,
             )
             if not window:
                 break
@@ -4523,11 +4766,14 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                 for c_i in range(last_zero_idx + 1, min(total_cues, last_zero_idx + 1 + FOLLOWING_LOOKAHEAD_CONTEXT))
             ]
 
-            glossary_before_len = len(glossary)
+            glossary_dirty = False
+            if enable_glossary:
+                glossary_dirty = touch_glossary_mentions(glossary, glossary_meta, cleaned_window)
+            batch_glossary_updates: Dict[str, str] = {}
             user_prompt = USER_BATCH_TEMPLATE.format(
                 media_title=cfg.batch_metadata["media_title"],
                 track_title=cfg.batch_metadata["track_title"],
-                glossary_section=build_glossary_section(glossary),
+                glossary_section=build_glossary_section(glossary, glossary_meta),
                 context_section=build_context_section(
                     local_history,
                     preceding_untranslated=preceding_raw,
@@ -4584,7 +4830,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                     fast_first_batch=was_fast_batch,
                     cooldown_models=cooldown_models,
                     expected_ids=expected_ids,
-                    glossary_sink=glossary if enable_glossary else None,
+                    glossary_sink=batch_glossary_updates if enable_glossary else None,
                     seek_check=_check_live_seek_interrupt,
                 ):
                     active_model = used_model
@@ -4647,7 +4893,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                                 missing.append(i)
                     missing.sort()
 
-                if missing:
+                if missing and len(missing) <= 16:
                     _flush_output_to_disk(force=True)
                     patch_chain = [active_model] + [m for m in model_chain if m != active_model]
                     patch_missing_interior_cues(
@@ -4664,16 +4910,28 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
                         cooldown_models=cooldown_models,
                         glossary=glossary if enable_glossary else None,
                         fallback_seqs_out=fallback_seqs,
+                        glossary_meta=glossary_meta if enable_glossary else None,
+                        glossary_updates_out=batch_glossary_updates if enable_glossary else None,
                     )
                     for i in missing:
                         if i in staged:
                             completed_map[window[i].seq] = staged[i]
                             wrote_any_llm = True
                             unflushed_cues += 1
+                elif missing:
+                    # Too many dropped cues (e.g. out-of-order stream drop): leave them untranslated
+                    # so the main loop retries them in a normal batch instead of poisoning fallback_seqs (H4).
+                    logging.warning(
+                        "Deferring %d missing cue(s) to next full batch rather than micro-patching.",
+                        len(missing),
+                    )
 
             _flush_output_to_disk(force=True)
-            if enable_glossary and len(glossary) != glossary_before_len:
-                save_glossary(glossary_path, glossary)
+            if enable_glossary:
+                if merge_glossary_updates(glossary, glossary_meta, batch_glossary_updates):
+                    glossary_dirty = True
+                if glossary_dirty and glossary:
+                    save_glossary(glossary_path, glossary, glossary_meta, scope_hint=glossary_scope_hint)
 
             logging.info(
                 "Batch #%d (%s) flushed %d/%d batch cues (%d/%d total)",
@@ -4703,7 +4961,7 @@ def run_pipeline(cfg: CLIConfig, ipc_path: Path) -> None:
         raise RuntimeError("لم يتم العثور على أي أسطر حوارية قابلة للترجمة في المسار المحدد.")
 
     if enable_glossary and glossary:
-        save_glossary(glossary_path, glossary)
+        save_glossary(glossary_path, glossary, glossary_meta, scope_hint=glossary_scope_hint)
 
     partial_marker.unlink(missing_ok=True)
     fb_count = len(fallback_seqs)
@@ -4739,6 +4997,25 @@ def main() -> None:
     )
     logging.basicConfig(level=logging.INFO, handlers=[stderr_handler], force=True)
     cfg = parse_cli_config()
+    if cfg.clear_glossary:
+        ipc_or_dir = Path(cfg.ipc_path).parent if cfg.ipc_path else (Path(cfg.output_path).parent if cfg.output_path else Path("."))
+        g_path = resolve_glossary_path(cfg, ipc_or_dir)
+        if g_path is not None and g_path.is_file():
+            try:
+                g_path.unlink(missing_ok=True)
+                print("CLEARED")
+                logging.info("Cleared series glossary: %s", g_path)
+            except OSError as err:
+                logging.error("Failed to clear glossary: %s", err)
+                sys.exit(1)
+        else:
+            print("NOT_FOUND")
+        sys.exit(0)
+
+    if not cfg.output_path or not cfg.ipc_path:
+        logging.error("--output-path and --ipc-path are required.")
+        sys.exit(2)
+
     if cfg.key_file:
         cfg.resolved_key_override = consume_key_file(cfg.key_file)
     root_redactor.explicit_secret = cfg.resolved_key_override
@@ -4749,15 +5026,16 @@ def main() -> None:
     explicit_secret = cfg.resolved_key_override
     try:
         try:
-            key, _, _ = resolve_api_credentials(
+            creds = resolve_api_credentials(
                 cfg.base_url,
                 cfg.model,
                 cfg.conf_path,
                 explicit_key=cfg.resolved_key_override,
                 api_key_file=cfg.api_key_file,
             )
-            if key:
-                explicit_secret = key
+            cfg._resolved_creds = creds
+            if creds[0]:
+                explicit_secret = creds[0]
             root_redactor.explicit_secret = explicit_secret
             if redactor is not None:
                 redactor.explicit_secret = explicit_secret

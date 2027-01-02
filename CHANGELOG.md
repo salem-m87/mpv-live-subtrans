@@ -2,6 +2,26 @@
 
 All notable changes to **mpv-live-subtrans** are documented in this file.
 
+## [v2.1.2] - 2027-01-02
+
+### Stability, Security & Audit Hardening
+- **ASS Dialogue & Sign Style Classification Fixes (`H1`, `H2`):**
+  - Replaced substring `is_sign_style` matching in `_upgrade_ass_style_line()` with word-boundary & unambiguous-root patterns (`ASS_SIGN_STYLE_UNAMBIGUOUS_RE` + `ASS_SIGN_STYLE_BOUNDARY_RE`) excluding dialogue styles so common anime dialogue styles (`Default_Top`, `Main_Top`, `Top`, `Thoughts`, `Subtitle`, `Italicized`, `Shaded`, `Centered`) consistently receive the Arabic font under `ass_arabic_font=auto` while signs (`SignTop`, `Signs`, `OP_Romaji`, `Title`, `TS`) remain untouched.
+  - Normalized `*Default` via `.lstrip("*")` in `AssDocument.from_ass_text()` and updated `ASS_DIALOGUE_STYLE_RE` so Aegisub `*Default` dialogue is never misclassified as a sign (preserving SDH stripping, `Actor` speaker hints, numeric lines, and preventing false dialogue deduplication).
+- **Zero-Bypass Local `.ass`/`.ssa` Parsing in SRT Mode (`H5`):** Routed local `.ass`/`.ssa` files in `read_external_subtitle()` directly through `parse_ass_ssa_fallback()` instead of `ffmpeg -f srt -`, ensuring the 5-layer Blu-ray FX/drawing/symbol/sign-dedup filter always applies even when `output_format=srt`.
+- **Hardened FFmpeg & Process Lifecycle (`H3`):** Unified `stream_ffmpeg_srt()` on `run_ffmpeg_text()` for non-blocking threaded pipe drain, `180s` timeout, `0.1s` cooperative `.cancel` polling, and Windows Job Object attachment; added a 150ms cooperative cancel window in `main.lua` before `abort_async_command` and preserved `.cancel` during `shutdown` teardown.
+- **Resilient Smart Resume & Micro-Patch Guard (`H4`):** Automatically retries prior `fallback_seqs` when resuming from a `.partial` checkpoint instead of freezing failed cues in English, and caps micro-patching to `<= 16` missing cues (deferring large out-of-order stream drops cleanly to the next full batch).
+- **Installer Supply-Chain Integrity & UX (`H6`, `M9`, `L5`):** Added `SHA-256` release archive verification in both `install.ps1` and `install.sh` plus Zip-Slip path validation in `install.sh`; fixed the false "Save Changes" dirty state in `install.ps1` when `uosc` is installed without the toolbar button yet; cleaned up `button:llm_subtrans` on uninstall; and fixed Arabic BiDi arrow rendering in `badge_update_avail`.
+- **ASS Overrides, Windows `MAX_PATH`, `file-loaded` & Polish Fixes (`M1`, `M4`, `M7`, `M9`, `L1`–`L5`):**
+  - Fixed bare ASS closing tag lookahead (`{\b}`, `{\u}`, `{\s}`), `{\r}` mid-line style reset closing open inline HTML tags, `\b700`/`\fe-1` override retention, compact atomic temp filenames + Windows `\\?\` long-path handling, `file-loaded` `.ar.ass` track detection & read-only cache precedence, 2-second slow-model `sub-reload` fallback, `stderr_tail` secret redaction in `main.lua`, and removed dead `_parse_json_line_with_glossary`.
+
+### Arabic Typography, Glossary & Usability Upgrades
+- **Default `ass_arabic_font=auto` + `WrapStyle: 2 -> 0` + Arabic Font-Size Calibration:** Made `ass_arabic_font=auto` the default (with `off`/`none`/`original` opt-out), automatically upgraded `WrapStyle: 2` to `WrapStyle: 0` in Arabic ASS output to prevent off-screen clipping, and calibrated Arabic font visual metrics (`Dubai ×1.14`, `Tajawal ×1.12`, etc.) when replacing non-Arabic dialogue fonts.
+- **Preposition-Aware 46-Char Arabic Wrapping & BiDi Refinement:** Tightened `MAX_ARABIC_SINGLE_LINE_CHARS` to `46`, prevented breaking lines after Arabic prepositions/conjunctions/particles (`في`, `من`, `إلى`, `على`, `لا`, `يا`, etc.), placed `RLE+RLM...PDF` cleanly inside full-line ASS tags (including combined `{\b1\i1}...{\i0\b0}` blocks), fixed reversed leading punctuation on 2-line cues (`!يا إلهي.`) and leading-digit Arabic cues (`!100 مرة قلت لك`), and refined the Arabic system prompt for singular/dual/plural context, natural idioms, and organization memory.
+- **Frequency + LRU Series Glossary + Reset Action (`uosc` & `script-binding`):** Upgraded `.glossary_*.json` to v3 with frequency+recency retention so core protagonists are never evicted by one-off side terms in long films/series, and added a one-click **"مسح مسرد المجلد الحالي (Glossary)"** button in `uosc` plus an optional unbound `script-binding` (`llm_subtrans/clear_glossary`) with OSD feedback backed by `subtrans.py --clear-glossary`.
+- **Dual Batch Cap (`<= 120` Cues & `<= 3,500` Source Chars):** Bounded batches by both cue count and total source character length to eliminate truncation on dialogue-dense movies and documentaries.
+- **Clean ASS `Alt+t` Guard & Automatic `Subs/` / `Subtitles/` Discovery:** Disabled Dual Subtitles (`Alt+t`) on ASS tracks with a clear OSD explanation (preventing overlapping ASS text) while keeping turn-off functional, and added automatic sibling `Subs/` and `Subtitles/` folder scanning when a local video has no embedded text subtitle track (e.g. Blu-ray PGS-only MKVs).
+
 ## [v2.1.1] - 2027-01-01
 
 ### Arabic ASS Engine & `libass` Typography Upgrades

@@ -31,14 +31,17 @@ jobs:
           ver = tag.lstrip("v")
           py_src = pathlib.Path("scripts/llm-subtrans/subtrans.py").read_text(encoding="utf-8")
           lua_src = pathlib.Path("scripts/llm-subtrans/main.lua").read_text(encoding="utf-8")
+          lua_test_src = pathlib.Path("tests/test_main_lua.lua").read_text(encoding="utf-8")
           chg_src = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
           assert f'VERSION = "{ver}"' in py_src, f"subtrans.py VERSION mismatch for {tag}"
           assert f'local VERSION = "{ver}"' in lua_src, f"main.lua VERSION mismatch for {tag}"
+          assert f'assert_eq(mod.VERSION, "{ver}"' in lua_test_src, f"test_main_lua.lua VERSION mismatch for {tag}"
           assert f"## [{tag}]" in chg_src, f"CHANGELOG.md missing section for {tag}"
           print(f"Verified version parity for {tag}")
           PY
       - name: Run full Lua, Python & headless mpv test suites
         run: |
+          bash -n install.sh
           luac5.2 -p scripts/llm-subtrans/main.lua
           lua5.2 tests/test_main_lua.lua
           luajit tests/test_main_lua.lua

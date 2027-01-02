@@ -77,13 +77,54 @@ fi
 echo "Downloading $TAG_NAME..."
 curl -fsSL -H "User-Agent: mpv-live-subtrans-installer" "$ZIP_URL" -o "$TMP_DIR/release.zip"
 
+# Verify SHA-256 checksum when published alongside the release archive (v2.1.0+)
+SHA_URL="${ZIP_URL}.sha256"
+if curl -fsSL -H "User-Agent: mpv-live-subtrans-installer" "$SHA_URL" -o "$TMP_DIR/release.zip.sha256" 2>/dev/null; then
+  EXPECTED_SHA="$(grep -oE '[0-9a-fA-F]{64}' "$TMP_DIR/release.zip.sha256" | head -n 1 | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "$EXPECTED_SHA" ]]; then
+    echo "Error: Invalid SHA-256 checksum format from $SHA_URL." >&2
+    exit 1
+  fi
+  ACTUAL_SHA=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA="$(sha256sum "$TMP_DIR/release.zip" | awk '{print tolower($1)}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/release.zip" | awk '{print tolower($1)}')"
+  elif [[ -n "$PY_BIN" ]]; then
+    ACTUAL_SHA="$("$PY_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$TMP_DIR/release.zip")"
+  fi
+  if [[ -n "$ACTUAL_SHA" && "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+    echo "Error: SHA-256 checksum mismatch for release archive! Expected $EXPECTED_SHA, got $ACTUAL_SHA." >&2
+    exit 1
+  fi
+  echo "  [OK] Verified SHA-256 checksum ($EXPECTED_SHA)"
+fi
+
 mkdir -p "$MPV_DIR"
-if command -v unzip >/dev/null 2>&1; then
+if [[ -n "$PY_BIN" ]]; then
+  "$PY_BIN" - "$TMP_DIR/release.zip" "$MPV_DIR" <<'PY'
+import os, pathlib, sys, zipfile
+zip_p, dest_dir = sys.argv[1], os.path.realpath(sys.argv[2])
+root_prefix = dest_dir.rstrip(os.sep) + os.sep
+with zipfile.ZipFile(zip_p, "r") as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        target = os.path.realpath(os.path.join(dest_dir, info.filename))
+        if not target.startswith(root_prefix):
+            raise SystemExit(f"Error: Unsafe archive path rejected: {info.filename}")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as dst:
+            dst.write(src.read())
+PY
+elif command -v unzip >/dev/null 2>&1; then
+  if unzip -Z1 "$TMP_DIR/release.zip" | grep -qE '(^/|^\.\./|/\.\./|/\.\.$)'; then
+    echo "Error: Unsafe archive path rejected." >&2
+    exit 1
+  fi
   unzip -oq "$TMP_DIR/release.zip" -d "$MPV_DIR"
-elif [[ -n "$PY_BIN" ]]; then
-  "$PY_BIN" -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_DIR/release.zip" "$MPV_DIR"
 else
-  echo "Error: Neither unzip nor python3 is available to extract release.zip." >&2
+  echo "Error: Neither python3 nor unzip is available to extract release.zip." >&2
   exit 1
 fi
 
